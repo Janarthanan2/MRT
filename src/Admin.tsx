@@ -1,4 +1,5 @@
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo, useEffect } from 'react'
+import { adminApi, authApi } from './api/api'
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend
@@ -25,6 +26,8 @@ interface Order {
   city: string
 }
 
+interface Category { id: number; name: string; image_url?: string; description?: string; active?: boolean; status?: string; product_count?: number }
+
 interface Customer {
   id: number; name: string; email: string; phone: string
   orders: number; totalSpent: number; joined: string; status: 'Active' | 'Inactive'
@@ -36,89 +39,7 @@ interface CustomRequest {
   budget?: number
 }
 
-// ─── Mock Data ────────────────────────────────────────────────────────────────
-
-const PRODUCTS: Product[] = [
-  { id: 1, name: 'Dancing Ganesha Brass Idol', category: 'Brass Statues & Idols', price: 2499, stock: 23, status: 'Active', material: 'Pure Brass', weight: '1.2 kg', dimensions: '15×10×8 cm', sku: 'MRT-BSI-001', antique: false, customizable: true },
-  { id: 2, name: 'Traditional Brass Puja Thali Set', category: 'Brass Pooja Items', price: 1899, stock: 41, status: 'Active', material: 'Pure Brass', weight: '0.8 kg', dimensions: '30 cm dia', sku: 'MRT-BPI-001', antique: false, customizable: false },
-  { id: 3, name: 'Antique Brass Hanging Diya', category: 'Brass Lamps & Diyas', price: 1299, stock: 7, status: 'Active', material: 'Pure Brass', weight: '0.6 kg', dimensions: '40 cm height', sku: 'MRT-BLD-001', antique: true, customizable: false },
-  { id: 4, name: 'Brass Urli Bowl — Floral Rim', category: 'Brass Home Décor', price: 3299, stock: 3, status: 'Active', material: 'Pure Brass', weight: '2.1 kg', dimensions: '35 cm dia', sku: 'MRT-BHD-001', antique: false, customizable: true },
-  { id: 5, name: 'Engraved Brass Kalash', category: 'Brass Vessels', price: 1499, stock: 56, status: 'Active', material: 'Pure Brass', weight: '0.5 kg', dimensions: '20×12 cm', sku: 'MRT-BVT-001', antique: false, customizable: true },
-  { id: 6, name: 'Brass Krishna Flute Player Idol', category: 'Brass Statues & Idols', price: 2899, stock: 0, status: 'Active', material: 'Pure Brass', weight: '1.5 kg', dimensions: '20×8×6 cm', sku: 'MRT-BSI-002', antique: false, customizable: false },
-  { id: 7, name: 'Brass Temple Bell — Medium', category: 'Brass Pooja Items', price: 799, stock: 88, status: 'Active', material: 'Pure Brass', weight: '0.4 kg', dimensions: '12 cm height', sku: 'MRT-BPI-002', antique: false, customizable: false },
-  { id: 8, name: 'Mughal Brass Jewelry Box', category: 'Antique-Style Collectibles', price: 1799, stock: 14, status: 'Active', material: 'Pure Brass', weight: '0.9 kg', dimensions: '15×10×8 cm', sku: 'MRT-ASC-001', antique: true, customizable: true },
-  { id: 9, name: 'Kuthu Vilakku Brass Lamp', category: 'Brass Lamps & Diyas', price: 4499, stock: 2, status: 'Active', material: 'Pure Brass', weight: '3.2 kg', dimensions: '60 cm height', sku: 'MRT-BLD-002', antique: false, customizable: false },
-  { id: 10, name: 'Peacock Brass Incense Holder', category: 'Brass Pooja Items', price: 599, stock: 0, status: 'Inactive', material: 'Pure Brass', weight: '0.2 kg', dimensions: '22 cm length', sku: 'MRT-BPI-003', antique: false, customizable: false },
-]
-
-const ORDERS: Order[] = [
-  { id: 'MRT-2025-1901', customer: 'Priya Nair', date: 'Sep 24, 2025', items: 2, total: 5398, payment: 'Paid', status: 'Processing', city: 'Kochi' },
-  { id: 'MRT-2025-1900', customer: 'Rajesh Sharma', date: 'Sep 24, 2025', items: 1, total: 2499, payment: 'Paid', status: 'Shipped', city: 'Jaipur' },
-  { id: 'MRT-2025-1899', customer: 'Ananya Krishnan', date: 'Sep 23, 2025', items: 3, total: 6897, payment: 'Paid', status: 'Delivered', city: 'Chennai' },
-  { id: 'MRT-2025-1898', customer: 'Vikram Patel', date: 'Sep 23, 2025', items: 1, total: 1899, payment: 'Pending', status: 'Processing', city: 'Ahmedabad' },
-  { id: 'MRT-2025-1897', customer: 'Sunita Reddy', date: 'Sep 22, 2025', items: 2, total: 3798, payment: 'Paid', status: 'Shipped', city: 'Hyderabad' },
-  { id: 'MRT-2025-1896', customer: 'Amit Verma', date: 'Sep 22, 2025', items: 1, total: 4499, payment: 'Failed', status: 'Cancelled', city: 'Delhi' },
-  { id: 'MRT-2025-1895', customer: 'Deepa Iyer', date: 'Sep 21, 2025', items: 4, total: 8196, payment: 'Paid', status: 'Delivered', city: 'Mumbai' },
-  { id: 'MRT-2025-1894', customer: 'Suresh Menon', date: 'Sep 20, 2025', items: 1, total: 3199, payment: 'Refunded', status: 'Returned', city: 'Bangalore' },
-]
-
-const CUSTOMERS: Customer[] = [
-  { id: 1, name: 'Priya Nair', email: 'priya.nair@gmail.com', phone: '+91 98400 12345', orders: 7, totalSpent: 18340, joined: 'Jan 2024', status: 'Active' },
-  { id: 2, name: 'Rajesh Sharma', email: 'rajesh.s@yahoo.com', phone: '+91 99100 23456', orders: 3, totalSpent: 7697, joined: 'Mar 2024', status: 'Active' },
-  { id: 3, name: 'Ananya Krishnan', email: 'ananya.k@outlook.com', phone: '+91 97800 34567', orders: 12, totalSpent: 34580, joined: 'Sep 2023', status: 'Active' },
-  { id: 4, name: 'Vikram Patel', email: 'vikram.p@gmail.com', phone: '+91 96500 45678', orders: 2, totalSpent: 4398, joined: 'Jul 2025', status: 'Active' },
-  { id: 5, name: 'Sunita Reddy', email: 'sunita.r@gmail.com', phone: '+91 95200 56789', orders: 5, totalSpent: 11290, joined: 'Feb 2024', status: 'Active' },
-  { id: 6, name: 'Amit Verma', email: 'amit.v@hotmail.com', phone: '+91 94900 67890', orders: 1, totalSpent: 0, joined: 'Sep 2025', status: 'Inactive' },
-]
-
-const CUSTOM_REQUESTS: CustomRequest[] = [
-  { id: 'CR-2025-087', name: 'Lakshmi Ventures Pvt Ltd', email: 'procurement@lakshmiv.com', phone: '+91 80234 56789', product: 'Engraved Brass Idols with Company Logo', qty: 200, details: 'Need 200 Ganesha idols (10cm) with company name engraved on base. To be given as Diwali corporate gifts. Packaging should be premium gift boxes.', date: 'Sep 20, 2025', status: 'In Review', budget: 500000 },
-  { id: 'CR-2025-086', name: 'Sri Venkateshwara Temple', email: 'admin@svtemple.org', phone: '+91 44567 89012', product: 'Brass Lamps & Kalash for New Temple', qty: 50, details: 'Require 50 Kuthu Vilakku lamps and 20 large brass kalash for consecration ceremonies. Need exact temple specifications followed.', date: 'Sep 18, 2025', status: 'Quoted', budget: 300000 },
-  { id: 'CR-2025-085', name: 'Meera & Kiran Wedding', email: 'meera.k@gmail.com', phone: '+91 97654 32109', product: 'Brass Return Gifts for 500 Guests', qty: 500, details: 'Wedding return gifts — small brass diyas or decorative items. Budget is flexible for quality items. Delivery needed by November 10th.', date: 'Sep 15, 2025', status: 'Confirmed', budget: 200000 },
-  { id: 'CR-2025-084', name: 'Heritage Homes Interior', email: 'orders@heritagehomes.in', phone: '+91 11234 56789', product: 'Custom Brass Urli Bowls — 5 variants', qty: 30, details: 'Interior design firm needs 5 different sizes of urli bowls for a luxury hotel project. Custom patina finishes required.', date: 'Sep 12, 2025', status: 'New' },
-  { id: 'CR-2025-083', name: 'Rajput Arts & Crafts', email: 'bulk@rajputarts.com', phone: '+91 22345 67890', product: 'Wholesale Brass Statues Catalog', qty: 150, details: 'Looking for wholesale pricing on 8-10 statue types for resale. Need catalogue and pricing for items above 500 units/month.', date: 'Sep 10, 2025', status: 'Declined' },
-]
-
-const REVENUE_DATA = [
-  { month: 'Apr', revenue: 284000, orders: 142 },
-  { month: 'May', revenue: 312000, orders: 156 },
-  { month: 'Jun', revenue: 298000, orders: 149 },
-  { month: 'Jul', revenue: 356000, orders: 178 },
-  { month: 'Aug', revenue: 389000, orders: 195 },
-  { month: 'Sep', revenue: 421000, orders: 211 },
-]
-
-const CATEGORY_DATA = [
-  { name: 'Statues & Idols', value: 34, color: '#8B6318' },
-  { name: 'Lamps & Diyas', value: 22, color: '#C4991E' },
-  { name: 'Pooja Items', value: 18, color: '#D4A843' },
-  { name: 'Home Décor', value: 12, color: '#A67C52' },
-  { name: 'Antiques', value: 8, color: '#7A5530' },
-  { name: 'Others', value: 6, color: '#E8D48B' },
-]
-
-const BESTSELLERS = [
-  { name: 'Dancing Ganesha Idol', sold: 312, revenue: 779688 },
-  { name: 'Krishna Flute Idol', sold: 267, revenue: 773733 },
-  { name: 'Brass Puja Thali Set', sold: 244, revenue: 463156 },
-  { name: 'Antique Hanging Diya', sold: 198, revenue: 257202 },
-  { name: 'Brass Kalash', sold: 189, revenue: 283311 },
-]
-
-const DAILY_ORDERS = [
-  { day: 'Mon', orders: 28 }, { day: 'Tue', orders: 35 }, { day: 'Wed', orders: 31 },
-  { day: 'Thu', orders: 42 }, { day: 'Fri', orders: 38 }, { day: 'Sat', orders: 55 }, { day: 'Sun', orders: 47 },
-]
-
-const ACTIVITY_LOG = [
-  { id: 1, user: 'Suresh Admin', action: 'Updated stock for "Brass Urli Bowl"', time: '2 min ago', type: 'edit' },
-  { id: 2, user: 'Priya Admin', action: 'Marked order MRT-2025-1899 as Delivered', time: '15 min ago', type: 'order' },
-  { id: 3, user: 'Suresh Admin', action: 'Added new product "Brass Elephant Figurine"', time: '1 hr ago', type: 'add' },
-  { id: 4, user: 'Priya Admin', action: 'Approved quotation for CR-2025-086', time: '2 hr ago', type: 'approve' },
-  { id: 5, user: 'Suresh Admin', action: 'Deactivated product "Old Diya Set V1"', time: '3 hr ago', type: 'delete' },
-  { id: 6, user: 'Rahul Admin', action: 'Logged in from IP 103.45.67.89', time: '4 hr ago', type: 'login' },
-  { id: 7, user: 'Priya Admin', action: 'Applied 20% Diwali discount to 8 products', time: '5 hr ago', type: 'edit' },
-]
+// ─── API-backed data ─────────────────────────────────────────────────────────
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -265,8 +186,14 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   const [sidebarOpen, setSidebarOpen] = useState(true)
 
   // Products state
-  const [products, setProducts] = useState(PRODUCTS)
+  const [products, setProducts] = useState<Product[]>([])
+  const [categories, setCategories] = useState<Category[]>([])
+  const [showCategoryForm, setShowCategoryForm] = useState(false)
+  const [editCategory, setEditCategory] = useState<Category | null>(null)
+  const [categoryForm, setCategoryForm] = useState({ name: '', imageUrl: '', description: '', active: true })
   const [productSearch, setProductSearch] = useState('')
+  const [productCategoryFilter, setProductCategoryFilter] = useState('')
+  const [productStatusFilter, setProductStatusFilter] = useState('')
   const [showProductForm, setShowProductForm] = useState(false)
   const [editProduct, setEditProduct] = useState<Product | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null)
@@ -277,7 +204,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   })
 
   // Orders state
-  const [orders, setOrders] = useState(ORDERS)
+  const [orders, setOrders] = useState<Order[]>([])
   const [orderSearch, setOrderSearch] = useState('')
   const [orderFilter, setOrderFilter] = useState('')
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
@@ -286,58 +213,80 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   const [custSearch, setCustSearch] = useState('')
 
   // Custom orders
-  const [requests, setRequests] = useState(CUSTOM_REQUESTS)
+  const [requests, setRequests] = useState<CustomRequest[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [reviews, setReviews] = useState<any[]>([])
+  const [offers, setOffers] = useState<any[]>([])
+  const [notifications, setNotifications] = useState<any[]>([])
+  const [adminUsers, setAdminUsers] = useState<any[]>([])
+  const [activityLog, setActivityLog] = useState<any[]>([])
+  const [revenueData, setRevenueData] = useState<any[]>([])
+  const [dailyOrders, setDailyOrders] = useState<any[]>([])
+  const [bestSellers, setBestSellers] = useState<any[]>([])
+  const [categoryData, setCategoryData] = useState<any[]>([])
+  const [dashboardSummary, setDashboardSummary] = useState<any>({})
   const [selectedReq, setSelectedReq] = useState<CustomRequest | null>(null)
   const [showQuoteForm, setShowQuoteForm] = useState(false)
   const [quoteForm, setQuoteForm] = useState({ amount: '', validity: '30', notes: '', deliveryDays: '45' })
 
-  // Reviews mock
-  const REVIEWS = [
-    { id: 1, customer: 'Priya N.', product: 'Dancing Ganesha Idol', rating: 5, comment: 'Absolutely stunning, exceeded all expectations. Masterful craftsmanship!', date: 'Sep 22, 2025', status: 'Published' },
-    { id: 2, customer: 'Rajesh S.', product: 'Brass Puja Thali Set', rating: 4, comment: 'Very good quality. Minor delay in delivery but packaging was excellent.', date: 'Sep 20, 2025', status: 'Published' },
-    { id: 3, customer: 'Ananya K.', product: 'Brass Urli Bowl', rating: 5, comment: 'Perfect for my living room décor. Exactly as described.', date: 'Sep 18, 2025', status: 'Published' },
-    { id: 4, customer: 'Anonymous', product: 'Peacock Incense Holder', rating: 2, comment: 'Quality was below expectation. Not worth the price.', date: 'Sep 15, 2025', status: 'Flagged' },
-    { id: 5, customer: 'Sunita P.', product: 'Kuthu Vilakku Lamp', rating: 5, comment: 'Museum quality. I was speechless when I opened the package.', date: 'Sep 12, 2025', status: 'Published' },
-  ]
+  const handleLogin = async () => {
+    try {
+      const result = await authApi.login(loginForm.email, loginForm.password) as any
+      const user = result?.user ?? result?.data?.user ?? result?.data ?? result
+      const role = String(user?.role ?? user?.ROLE ?? user?.user_role ?? user?.USER_ROLE ?? user?.userRole ?? user?.USERROLE ?? '').trim().toUpperCase()
 
-  // Offers mock
-  const OFFERS = [
-    { id: 1, code: 'DIWALI25', discount: '25%', type: 'Percentage', minOrder: 2000, used: 142, validity: 'Oct 31, 2025', status: 'Active' },
-    { id: 2, code: 'FIRSTBUY', discount: '15%', type: 'Percentage', minOrder: 0, used: 389, validity: 'Dec 31, 2025', status: 'Active' },
-    { id: 3, code: 'FREESHIP', discount: 'Free Shipping', type: 'Shipping', minOrder: 1500, used: 201, validity: 'Dec 31, 2025', status: 'Active' },
-    { id: 4, code: 'SUMMER500', discount: '₹500 off', type: 'Fixed', minOrder: 3000, used: 67, validity: 'Sep 30, 2025', status: 'Expired' },
-  ]
-
-  // Notifications
-  const NOTIFS = [
-    { id: 1, type: '🔴', msg: 'Stock critically low: Brass Urli Bowl (3 units remaining)', time: '5 min ago', read: false },
-    { id: 2, type: '🟡', msg: 'New custom order request from Lakshmi Ventures (₹5,00,000 potential)', time: '20 min ago', read: false },
-    { id: 3, type: '🟢', msg: 'Order MRT-2025-1899 delivered successfully', time: '1 hr ago', read: false },
-    { id: 4, type: '🔵', msg: 'New review posted for Dancing Ganesha Idol — 5★', time: '2 hr ago', read: true },
-    { id: 5, type: '🔴', msg: 'Payment failed: Order MRT-2025-1896 — ₹4,499', time: '3 hr ago', read: true },
-    { id: 6, type: '🟡', msg: 'Kuthu Vilakku Lamp — Only 2 units left!', time: '4 hr ago', read: true },
-  ]
-
-  // Admin users mock
-  const ADMIN_USERS = [
-    { id: 1, name: 'Suresh Kumar', email: 'suresh@mrtmetalmart.in', role: 'Super Admin', lastLogin: '2 min ago', status: 'Active' },
-    { id: 2, name: 'Priya Anand', email: 'priya@mrtmetalmart.in', role: 'Manager', lastLogin: '1 hr ago', status: 'Active' },
-    { id: 3, name: 'Rahul Mehta', email: 'rahul@mrtmetalmart.in', role: 'Order Manager', lastLogin: 'Yesterday', status: 'Active' },
-    { id: 4, name: 'Deepa Nair', email: 'deepa@mrtmetalmart.in', role: 'Content Editor', lastLogin: '3 days ago', status: 'Active' },
-    { id: 5, name: 'Arjun Singh', email: 'arjun@mrtmetalmart.in', role: 'Viewer', lastLogin: 'Never', status: 'Inactive' },
-  ]
-
-  const handleLogin = () => {
-    if (loginForm.email === 'admin@mrtmetalmart.in' && loginForm.password === 'admin123') {
-      setLoggedIn(true); setLoginError('')
-    } else {
-      setLoginError('Invalid credentials. Contact your system administrator.')
+      if (role === 'SUPER_ADMIN' || role === 'ADMIN') {
+        setLoggedIn(true)
+        setLoginError('')
+      } else {
+        await authApi.logout()
+        const detectedRole = role || 'unknown'
+        setLoginError(
+          `Admin access required. The signed-in account role is "${detectedRole}". Use an ADMIN account or ask an authorized administrator to grant access.`
+        )
+      }
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Invalid credentials.')
     }
   }
 
+  // Restore the authenticated admin session after a page refresh.
+  useEffect(() => {
+    const token = localStorage.getItem('mrt_access_token')
+    if (!token) return
+
+    let cancelled = false
+    authApi.me()
+      .then((result: any) => {
+        if (cancelled) return
+        const user = result?.user ?? result?.data?.user ?? result?.data ?? result
+        const role = String(user?.role ?? user?.ROLE ?? user?.user_role ?? user?.USER_ROLE ?? user?.userRole ?? user?.USERROLE ?? '').trim().toUpperCase()
+        if (role === 'ADMIN' || role === 'SUPER_ADMIN') {
+          setLoggedIn(true)
+          setLoginError('')
+        } else {
+          localStorage.removeItem('mrt_access_token')
+          setLoggedIn(false)
+          setLoginError('Your session is not authorized for admin access. Please sign in again.')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          localStorage.removeItem('mrt_access_token')
+          setLoggedIn(false)
+        }
+      })
+
+    return () => { cancelled = true }
+  }, [])
+
   const filteredProducts = useMemo(() =>
-    products.filter(p => p.name.toLowerCase().includes(productSearch.toLowerCase()) || p.sku.toLowerCase().includes(productSearch.toLowerCase())),
-    [products, productSearch]
+    products.filter(p =>
+      (!productCategoryFilter || p.category === productCategoryFilter) &&
+      (!productStatusFilter || p.status === productStatusFilter) &&
+      (p.name.toLowerCase().includes(productSearch.toLowerCase()) || p.sku.toLowerCase().includes(productSearch.toLowerCase()))
+    ),
+    [products, productSearch, productCategoryFilter, productStatusFilter]
   )
 
   const filteredOrders = useMemo(() =>
@@ -349,23 +298,204 @@ export default function Admin({ onBack }: { onBack: () => void }) {
     [orders, orderSearch, orderFilter]
   )
 
+  const openEditCategory = (c: Category) => {
+    setEditCategory(c)
+    setCategoryForm({ name: c.name || '', imageUrl: c.image_url || '', description: c.description || '', active: c.active !== false })
+    setShowCategoryForm(true)
+  }
+
+  const saveCategory = async () => {
+    try {
+      const payload = { name: categoryForm.name, imageUrl: categoryForm.imageUrl, description: categoryForm.description, active: categoryForm.active }
+      const saved = editCategory
+        ? await adminApi.updateCategory(editCategory.id, payload)
+        : await adminApi.createCategory(payload)
+      const rows = Array.isArray(saved) ? saved : []
+      if (rows.length) setCategories(rows)
+      else {
+        const refreshed = await adminApi.categories()
+        setCategories(refreshed)
+      }
+      setShowCategoryForm(false)
+      setEditCategory(null)
+      setCategoryForm({ name: '', imageUrl: '', description: '', active: true })
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Could not save category.')
+    }
+  }
+
+  const deleteCategory = async (id: number) => {
+    try {
+      await adminApi.deleteCategory(id)
+      setCategories(prev => prev.filter(c => c.id !== id))
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Could not delete category.')
+    }
+  }
+
   const openEditProduct = (p: Product) => {
     setEditProduct(p)
     setProductForm({ name: p.name, category: p.category, price: String(p.price), stock: String(p.stock), material: p.material, dimensions: p.dimensions, weight: p.weight, sku: p.sku, status: p.status, antique: p.antique, customizable: p.customizable, description: '' })
     setShowProductForm(true)
   }
 
-  const saveProduct = () => {
-    if (editProduct) {
-      setProducts(prev => prev.map(p => p.id === editProduct.id ? { ...p, ...productForm, price: +productForm.price, stock: +productForm.stock } : p))
-    } else {
-      const np: Product = { id: Date.now(), name: productForm.name, category: productForm.category, price: +productForm.price, stock: +productForm.stock, status: productForm.status, material: productForm.material, weight: productForm.weight, dimensions: productForm.dimensions, sku: productForm.sku, antique: productForm.antique, customizable: productForm.customizable }
-      setProducts(prev => [np, ...prev])
+  const saveProduct = async () => {
+    try {
+      const payload = {
+        name: productForm.name.trim(),
+        category: productForm.category,
+        price: Number(productForm.price),
+        stock: Number(productForm.stock),
+        status: productForm.status,
+        material: productForm.material,
+        weight: productForm.weight,
+        dimensions: productForm.dimensions,
+        sku: productForm.sku.trim(),
+        description: productForm.description,
+        featured: false,
+      }
+
+      if (!payload.name) throw new Error('Product name is required.')
+      if (!Number.isFinite(payload.price) || payload.price < 0) throw new Error('Enter a valid product price.')
+      if (!Number.isInteger(payload.stock) || payload.stock < 0) throw new Error('Stock must be a non-negative whole number.')
+
+      if (editProduct) await adminApi.updateProduct(editProduct.id, payload)
+      else await adminApi.createProduct(payload)
+
+      // Reload the server's persisted records instead of manufacturing a local row.
+      const rows = await adminApi.products()
+      setProducts((Array.isArray(rows) ? rows : []).map((p: any) => ({
+        id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
+        name: String(p.name ?? p.product_name ?? p.productName ?? p.title ?? ''),
+        category: String((typeof p.category === 'object' ? p.category?.name : p.category) ?? p.category_name ?? p.categoryName ?? p.category_id ?? ''),
+        price: Number(p.price ?? p.sale_price ?? p.salePrice ?? p.selling_price ?? p.sellingPrice ?? p.unit_price ?? p.unitPrice ?? p.original_price ?? p.originalPrice ?? 0),
+        stock: Number(p.stock ?? p.stock_quantity ?? p.stockQuantity ?? p.quantity ?? p.available_stock ?? p.availableStock ?? p.inventory_quantity ?? 0),
+        status: (() => { const value = String(p.status ?? (p.active === false || p.is_active === false ? 'Inactive' : 'Active')).toUpperCase(); return (value === 'ACTIVE' ? 'Active' : value === 'DRAFT' ? 'Draft' : 'Inactive') as Product['status'] })(),
+        material: String(p.material ?? ''),
+        weight: String(p.weight ?? ''),
+        dimensions: String(p.dimensions ?? ''),
+        sku: String(p.sku ?? p.product_sku ?? p.productSku ?? p.sku_code ?? p.skuCode ?? ''),
+        antique: Boolean(p.antique ?? p.is_antique),
+        customizable: Boolean(p.customizable ?? p.is_customizable ?? p.isCustomizable),
+      })))
+      setShowProductForm(false)
+      setEditProduct(null)
+      setLoginError('')
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Could not save product.')
     }
-    setShowProductForm(false); setEditProduct(null)
   }
 
-  const unreadCount = NOTIFS.filter(n => !n.read).length
+  const toggleProductStatus = async (product: Product) => {
+    try {
+      const nextStatus = product.status === 'Active' ? 'Inactive' : 'Active'
+      await adminApi.productStatus(product.id, nextStatus.toUpperCase())
+      const rows = await adminApi.products()
+      setProducts((Array.isArray(rows) ? rows : []).map((p: any) => ({
+        id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
+        name: String(p.name ?? p.product_name ?? p.productName ?? p.title ?? ''),
+        category: String((typeof p.category === 'object' ? p.category?.name : p.category) ?? p.category_name ?? p.categoryName ?? p.category_id ?? ''),
+        price: Number(p.price ?? p.sale_price ?? p.salePrice ?? p.selling_price ?? p.sellingPrice ?? p.unit_price ?? p.unitPrice ?? p.original_price ?? p.originalPrice ?? 0),
+        stock: Number(p.stock ?? p.stock_quantity ?? p.stockQuantity ?? p.quantity ?? p.available_stock ?? p.availableStock ?? p.inventory_quantity ?? 0),
+        status: (() => { const value = String(p.status ?? 'Active').toUpperCase(); return (value === 'ACTIVE' ? 'Active' : value === 'DRAFT' ? 'Draft' : 'Inactive') as Product['status'] })(),
+        material: String(p.material ?? ''), weight: String(p.weight ?? ''), dimensions: String(p.dimensions ?? ''),
+        sku: String(p.sku ?? p.product_sku ?? p.productSku ?? p.sku_code ?? p.skuCode ?? ''),
+        antique: Boolean(p.antique ?? p.is_antique), customizable: Boolean(p.customizable ?? p.is_customizable ?? p.isCustomizable),
+      })))
+      setLoginError('')
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Could not update product status.')
+    }
+  }
+
+  const deleteProduct = async (id: number) => {
+    try {
+      await adminApi.deleteProduct(id)
+      setProducts(prev => prev.filter(product => product.id !== id))
+      setConfirmDelete(null)
+      setLoginError('')
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Could not delete product.')
+      setConfirmDelete(null)
+    }
+  }
+
+  useEffect(() => {
+    if (!loggedIn) return
+    const load = <T,>(loader: () => Promise<T>, setter: (value: T) => void) => {
+      loader().then(setter).catch(() => {})
+    }
+
+    load(adminApi.dashboard, setDashboardSummary)
+    load(adminApi.categories, (rows: any[]) => setCategories(rows.map((c: any) => ({ id: Number(c.id), name: c.name || '', image_url: c.image_url || '', description: c.description || '', active: c.active !== false, status: c.status || '', product_count: Number(c.product_count || 0) }))))
+    load(adminApi.products, (rows: any[]) => setProducts((Array.isArray(rows) ? rows : []).map((p: any) => ({
+      id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
+      name: String(p.name ?? p.product_name ?? p.productName ?? p.title ?? ''),
+      category: String(
+        (typeof p.category === 'object' ? p.category?.name : p.category) ??
+        p.category_name ?? p.categoryName ?? p.category_id ?? ''
+      ),
+      price: Number(p.price ?? p.sale_price ?? p.salePrice ?? p.selling_price ?? p.sellingPrice ?? p.unit_price ?? p.unitPrice ?? p.original_price ?? p.originalPrice ?? 0),
+      stock: Number(p.stock ?? p.stock_quantity ?? p.stockQuantity ?? p.quantity ?? p.available_stock ?? p.availableStock ?? p.inventory_quantity ?? 0),
+      status: (() => { const value = String(p.status ?? (p.active === false || p.is_active === false ? 'Inactive' : 'Active')).toUpperCase(); return (value === 'ACTIVE' ? 'Active' : value === 'DRAFT' ? 'Draft' : 'Inactive') as Product['status'] })(),
+      material: String(p.material ?? ''),
+      weight: String(p.weight ?? ''),
+      dimensions: String(p.dimensions ?? ''),
+      sku: String(p.sku ?? p.product_sku ?? p.productSku ?? p.sku_code ?? p.skuCode ?? ''),
+      antique: Boolean(p.antique ?? p.is_antique),
+      customizable: Boolean(p.customizable ?? p.is_customizable ?? p.isCustomizable),
+    }))))
+    load(adminApi.orders, (rows: any[]) => setOrders(rows.map((o: any) => ({
+      id: o.order_number || String(o.id), customer: o.customer || '', date: o.created_at || '',
+      items: Number(o.items_count || o.items || 0), total: Number(o.total || 0),
+      payment: (o.payment_status || 'Pending') as Order['payment'],
+      status: (o.status || 'Processing') as Order['status'], city: o.city || '',
+    }))))
+    load(adminApi.customers, (rows: any[]) => setCustomers(rows.map((c: any) => ({
+      id: Number(c.id ?? c.user_id ?? 0),
+      name: String(c.name ?? c.full_name ?? [c.first_name ?? c.firstName, c.last_name ?? c.lastName].filter(Boolean).join(' ') ?? ''),
+      email: String(c.email ?? c.email_address ?? ''),
+      phone: String(c.phone ?? c.phone_number ?? ''),
+      orders: Number(c.orders ?? c.order_count ?? c.total_orders ?? 0),
+      totalSpent: Number(c.total_spent ?? c.totalSpent ?? c.total_spend ?? c.spend ?? 0),
+      joined: String(c.joined ?? c.created_at ?? c.createdAt ?? ''),
+      status: String(c.status ?? (c.active === false || c.is_active === false || c.account_locked ? 'Inactive' : 'Active')) as Customer['status'],
+    }))))
+    load(adminApi.customOrders, (rows: any[]) => setRequests(rows.map((r: any) => ({
+      id: String(r.id || r.request_number || ''), name: r.name || r.customer_name || '',
+      email: r.email || '', phone: r.phone || '', product: r.product || r.product_name || '',
+      qty: Number(r.qty || r.quantity || 0), details: r.details || r.description || '',
+      date: r.date || r.created_at || '', status: (r.status || 'New') as CustomRequest['status'],
+      budget: r.budget == null ? undefined : Number(r.budget),
+    }))))
+    load(adminApi.reviews, setReviews)
+    load(adminApi.offers, setOffers)
+    load(adminApi.notifications, setNotifications)
+    load(adminApi.users, (rows: any[]) => setAdminUsers(rows.map((u: any) => ({
+      ...u,
+      id: Number(u.id ?? u.user_id ?? 0),
+      name: String(u.name ?? u.full_name ?? [u.first_name ?? u.firstName, u.last_name ?? u.lastName].filter(Boolean).join(' ') ?? u.email ?? ''),
+      email: String(u.email ?? u.email_address ?? ''),
+      role: String(u.role ?? u.user_role ?? 'Unknown').replaceAll('_', ' '),
+      lastLogin: String(u.last_login ?? u.lastLogin ?? u.last_login_at ?? '—'),
+      status: String(u.status ?? (u.active === false || u.is_active === false || u.account_locked ? 'Inactive' : 'Active')),
+    }))))
+    load(adminApi.activityLog, setActivityLog)
+    load(adminApi.revenue, (rows: any[]) => setRevenueData(rows.map((r: any) => ({
+      month: r.report_date ? new Date(r.report_date).toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }) : '',
+      revenue: Number(r.revenue || 0),
+    })).reverse()))
+    load(adminApi.analyticsOrders, (rows: any[]) => setDailyOrders(rows.map((r: any) => ({
+      day: r.status || 'Unknown',
+      orders: Number(r.count || 0),
+    }))))
+    load(adminApi.analyticsProducts, (rows: any[]) => setBestSellers(rows.map((p: any) => ({
+      ...p, sold: Number(p.review_count || 0), revenue: 0,
+    }))))
+    load(adminApi.dashboardCategories, setCategoryData)
+  }, [loggedIn])
+
+  const unreadCount = notifications.filter(n => !n.read).length
 
   // ── Login Screen ─────────────────────────────────────────────────────────
 
@@ -405,7 +535,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
                   ) : (
                     <>
                       <input type="email" placeholder="Admin email address" value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} className="w-full border border-stone-200 rounded-lg px-4 py-3 text-sm mb-4 outline-none focus:border-amber-600" />
-                      <button onClick={() => setForgotSent(true)} className="w-full py-3 text-sm font-semibold text-white rounded-lg mb-3" style={{ background: BRASS }}>
+                      <button onClick={async () => { try { await authApi.forgotPassword(forgotEmail); setForgotSent(true) } catch (error) { setLoginError(error instanceof Error ? error.message : "Could not send reset link.") } }} className="w-full py-3 text-sm font-semibold text-white rounded-lg mb-3" style={{ background: BRASS }}>
                         Send Reset Link
                       </button>
                     </>
@@ -498,23 +628,24 @@ export default function Admin({ onBack }: { onBack: () => void }) {
 
   // ── Page: Dashboard ───────────────────────────────────────────────────────
 
-  const DashboardPage = (
+  const money = (value: unknown) => '₹' + Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })
+  const DashboardPage = () => (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold text-stone-800">Dashboard</h1>
-        <p className="text-xs text-stone-500 mt-0.5">Welcome back, Suresh. Here's your business at a glance.</p>
+        <p className="text-xs text-stone-500 mt-0.5">Here's your business at a glance, based on the latest available data.</p>
       </div>
 
       {/* Stat Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard icon="₹" label="Total Revenue" value="₹21.4L" sub="This fiscal year" trend="+12.4%" color="brass" />
-        <StatCard icon="📦" label="Total Orders" value="1,247" sub="Last 30 days: 211" trend="+8.2%" color="green" />
-        <StatCard icon="👥" label="Customers" value="892" sub="68 new this month" trend="+9.1%" color="blue" />
-        <StatCard icon="🏺" label="Products Listed" value="128" sub="10 categories" color="purple" />
-        <StatCard icon="⚠️" label="Low Stock Items" value="6" sub="Need reorder" color="amber" />
-        <StatCard icon="⏳" label="Pending Orders" value="23" sub="Awaiting processing" color="amber" />
-        <StatCard icon="✉️" label="Custom Requests" value="5" sub="Needs attention" trend="+2 new" color="red" />
-        <StatCard icon="↩️" label="Return Requests" value="3" sub="Awaiting review" color="red" />
+        <StatCard icon="₹" label="Total Revenue" value={money(dashboardSummary.revenue)} sub="From recorded orders" color="brass" />
+        <StatCard icon="📦" label="Total Orders" value={String(dashboardSummary.orders ?? orders.length)} sub="All recorded orders" color="green" />
+        <StatCard icon="👥" label="Customers" value={String(dashboardSummary.customers ?? customers.length)} sub="Registered accounts" color="blue" />
+        <StatCard icon="🏺" label="Products Listed" value={String(dashboardSummary.products ?? products.length)} sub={categories.length + ' categories'} color="purple" />
+        <StatCard icon="⚠️" label="Low Stock Items" value={String(products.filter(p => p.stock > 0 && p.stock <= 10).length)} sub="10 units or fewer" color="amber" />
+        <StatCard icon="⏳" label="Pending Orders" value={String(orders.filter(o => ['Pending', 'Processing', 'New'].includes(o.status)).length)} sub="Awaiting processing" color="amber" />
+        <StatCard icon="✉️" label="Custom Requests" value={String(requests.filter(r => !['Confirmed', 'Declined'].includes(r.status)).length)} sub="Open requests" color="red" />
+        <StatCard icon="↩️" label="Return Requests" value={String(orders.filter(o => o.status === 'Returned').length)} sub="Marked as returned" color="red" />
       </div>
 
       {/* Charts row */}
@@ -522,10 +653,10 @@ export default function Admin({ onBack }: { onBack: () => void }) {
         <div className="md:col-span-2 bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
           <div className="flex items-center justify-between mb-5">
             <h3 className="font-semibold text-stone-700 text-sm">Revenue & Orders — Last 6 Months</h3>
-            <span className="text-[10px] text-stone-400">Apr–Sep 2025</span>
+            <span className="text-[10px] text-stone-400">Based on recorded order dates</span>
           </div>
           <ResponsiveContainer width="100%" height={200}>
-            <AreaChart data={REVENUE_DATA}>
+            <AreaChart data={revenueData}>
               <defs>
                 <linearGradient id="rev" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor={BRASS} stopOpacity={0.15}/>
@@ -545,14 +676,14 @@ export default function Admin({ onBack }: { onBack: () => void }) {
           <h3 className="font-semibold text-stone-700 text-sm mb-5">Revenue by Category</h3>
           <ResponsiveContainer width="100%" height={160}>
             <PieChart>
-              <Pie data={CATEGORY_DATA} dataKey="value" cx="50%" cy="50%" outerRadius={65} innerRadius={35}>
-                {CATEGORY_DATA.map((entry, i) => <Cell key={i} fill={entry.color} />)}
+              <Pie data={categoryData} dataKey="value" cx="50%" cy="50%" outerRadius={65} innerRadius={35}>
+                {categoryData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
               </Pie>
               <Tooltip formatter={(v: unknown) => [`${v}%`, "Share"]} />
             </PieChart>
           </ResponsiveContainer>
           <div className="space-y-1.5 mt-2">
-            {CATEGORY_DATA.slice(0, 4).map(c => (
+            {categoryData.slice(0, 4).map(c => (
               <div key={c.name} className="flex items-center justify-between text-xs">
                 <div className="flex items-center gap-1.5">
                   <div className="w-2 h-2 rounded-full" style={{ background: c.color }} />
@@ -574,7 +705,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
             <button onClick={() => setPage('orders')} className="text-[11px] font-medium hover:underline" style={{ color: BRASS }}>View all →</button>
           </div>
           <div className="space-y-2">
-            {ORDERS.slice(0, 5).map(o => (
+            {orders.slice(0, 5).map(o => (
               <div key={o.id} className="flex items-center justify-between py-2 border-b border-stone-100 last:border-0">
                 <div>
                   <p className="text-xs font-medium text-stone-700">{o.id}</p>
@@ -605,7 +736,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
           <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
             <h3 className="font-semibold text-stone-700 text-sm mb-4">Recent Activity</h3>
             <div className="space-y-2.5">
-              {ACTIVITY_LOG.slice(0, 4).map(a => (
+              {activityLog.slice(0, 4).map(a => (
                 <div key={a.id} className="text-xs text-stone-600">
                   <span className="font-medium text-stone-700">{a.user}</span> — {a.action}
                   <p className="text-[10px] text-stone-400">{a.time}</p>
@@ -620,19 +751,19 @@ export default function Admin({ onBack }: { onBack: () => void }) {
 
   // ── Page: Products ────────────────────────────────────────────────────────
 
-  const ProductsPage = (
+  const ProductsPage = () => (
     <div>
       <SectionHeader title="Product Management" action="Add Product" onAction={() => { setEditProduct(null); setProductForm({ name:'',category:'Brass Statues & Idols',price:'',stock:'',material:'Pure Brass',dimensions:'',weight:'',sku:'',status:'Active',antique:false,customizable:false,description:'' }); setShowProductForm(true) }} />
 
       <div className="flex items-center gap-3 mb-4">
         <input type="text" placeholder="Search products or SKU…" value={productSearch} onChange={e => setProductSearch(e.target.value)} className="border border-stone-200 rounded-lg px-4 py-2 text-sm outline-none focus:border-amber-600 flex-1 max-w-xs" />
-        <select className="border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600">
-          <option>All Categories</option>
-          {['Brass Statues & Idols','Brass Lamps & Diyas','Brass Pooja Items','Brass Home Décor','Antique-Style Collectibles'].map(c => <option key={c}>{c}</option>)}
+        <select value={productCategoryFilter} onChange={e => setProductCategoryFilter(e.target.value)} className="border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600">
+          <option value="">All Categories</option>
+          {categories.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
         </select>
-        <select className="border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600">
-          <option>All Status</option>
-          <option>Active</option><option>Inactive</option><option>Draft</option>
+        <select value={productStatusFilter} onChange={e => setProductStatusFilter(e.target.value)} className="border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600">
+          <option value="">All Status</option>
+          <option value="Active">Active</option><option value="Inactive">Inactive</option><option value="Draft">Draft</option>
         </select>
       </div>
 
@@ -659,7 +790,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
                 <td className="py-3 px-3 pr-5">
                   <div className="flex items-center gap-2">
                     <button onClick={() => openEditProduct(p)} className="text-xs font-medium hover:underline" style={{ color: BRASS }}>Edit</button>
-                    <button onClick={() => setProducts(prev => prev.map(x => x.id === p.id ? { ...x, status: x.status === 'Active' ? 'Inactive' : 'Active' } : x))} className="text-xs text-stone-500 hover:text-stone-700">
+                    <button onClick={() => void toggleProductStatus(p)} className="text-xs text-stone-500 hover:text-stone-700">
                       {p.status === 'Active' ? 'Deactivate' : 'Activate'}
                     </button>
                     <button onClick={() => setConfirmDelete(p.id)} className="text-xs text-red-600 hover:text-red-800">Delete</button>
@@ -744,7 +875,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
         <ConfirmDialog
           title="Delete Product"
           message="This will permanently remove the product and all associated data. This action cannot be undone."
-          onConfirm={() => { setProducts(prev => prev.filter(p => p.id !== confirmDelete)); setConfirmDelete(null) }}
+          onConfirm={() => void deleteProduct(confirmDelete)}
           onCancel={() => setConfirmDelete(null)}
         />
       )}
@@ -753,7 +884,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
 
   // ── Page: Orders ──────────────────────────────────────────────────────────
 
-  const OrdersPage = (
+  const OrdersPage = () => (
     <div>
       <SectionHeader title="Order Management" />
       <div className="flex items-center gap-3 mb-4 flex-wrap">
@@ -864,9 +995,63 @@ export default function Admin({ onBack }: { onBack: () => void }) {
     </div>
   )
 
+  // ── Page: Categories ─────────────────────────────────────────────────────
+
+  const CategoriesPage = () => (
+    <div>
+      <SectionHeader title="Categories" action="Add Category" onAction={() => { setEditCategory(null); setCategoryForm({ name: '', imageUrl: '', description: '', active: true }); setShowCategoryForm(true) }} />
+      <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
+        <table className="w-full">
+          <TableHeader cols={['Category', 'Description', 'Products', 'Status', 'Actions']} />
+          <tbody>
+            {categories.map(c => (
+              <tr key={c.id} className="border-b border-stone-100 hover:bg-amber-50/30">
+                <td className="py-3 px-3 pl-5">
+                  <div className="flex items-center gap-3">
+                    {c.image_url ? <img src={c.image_url} alt="" className="w-10 h-10 rounded-lg object-cover border border-stone-100" /> : <div className="w-10 h-10 rounded-lg bg-stone-100 flex items-center justify-center text-stone-400">◫</div>}
+                    <span className="text-sm font-semibold text-stone-700">{c.name}</span>
+                  </div>
+                </td>
+                <td className="py-3 px-3 text-xs text-stone-500 max-w-md">{c.description || '—'}</td>
+                <td className="py-3 px-3 text-sm text-stone-600">{c.product_count ?? 0}</td>
+                <td className="py-3 px-3"><StatusBadge status={c.active === false ? 'Inactive' : 'Active'} /></td>
+                <td className="py-3 px-3 pr-5">
+                  <div className="flex gap-3">
+                    <button onClick={() => openEditCategory(c)} className="text-xs font-medium hover:underline" style={{ color: BRASS }}>Edit</button>
+                    <button onClick={() => deleteCategory(c.id)} className="text-xs text-red-600 hover:underline">Delete</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {!categories.length && <tr><td colSpan={5} className="py-12 text-center text-sm text-stone-400">No categories found.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {showCategoryForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-stone-900/40" onClick={() => setShowCategoryForm(false)} />
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+            <h3 className="font-bold text-stone-800 mb-5">{editCategory ? 'Edit Category' : 'Add Category'}</h3>
+            <div className="space-y-4">
+              <input value={categoryForm.name} onChange={e => setCategoryForm(x => ({ ...x, name: e.target.value }))} placeholder="Category name" className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600" />
+              <input value={categoryForm.imageUrl} onChange={e => setCategoryForm(x => ({ ...x, imageUrl: e.target.value }))} placeholder="Image URL" className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600" />
+              <textarea rows={3} value={categoryForm.description} onChange={e => setCategoryForm(x => ({ ...x, description: e.target.value }))} placeholder="Description" className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600 resize-none" />
+              <label className="flex items-center gap-2 text-xs text-stone-600"><input type="checkbox" checked={categoryForm.active} onChange={e => setCategoryForm(x => ({ ...x, active: e.target.checked }))} /> Active</label>
+              <div className="flex gap-3 pt-2">
+                <button onClick={() => setShowCategoryForm(false)} className="flex-1 py-2.5 text-sm border border-stone-300 rounded-lg text-stone-700">Cancel</button>
+                <button onClick={saveCategory} disabled={!categoryForm.name.trim()} className="flex-1 py-2.5 text-sm font-semibold text-white rounded-lg disabled:opacity-50" style={{ background: BRASS }}>{editCategory ? 'Save Changes' : 'Add Category'}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+
   // ── Page: Customers ───────────────────────────────────────────────────────
 
-  const CustomersPage = (
+  const CustomersPage = () => (
     <div>
       <SectionHeader title="Customer Management" />
       <input type="text" placeholder="Search customers…" value={custSearch} onChange={e => setCustSearch(e.target.value)} className="border border-stone-200 rounded-lg px-4 py-2 text-sm outline-none focus:border-amber-600 mb-4 w-full max-w-xs" />
@@ -874,7 +1059,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
         <table className="w-full">
           <TableHeader cols={['Customer', 'Contact', 'Orders', 'Total Spent', 'Member Since', 'Status', 'Actions']} />
           <tbody>
-            {CUSTOMERS.filter(c => c.name.toLowerCase().includes(custSearch.toLowerCase()) || c.email.includes(custSearch)).map(c => (
+            {customers.filter(c => c.name.toLowerCase().includes(custSearch.toLowerCase()) || c.email.includes(custSearch)).map(c => (
               <tr key={c.id} className="border-b border-stone-100 hover:bg-amber-50/30 transition-colors">
                 <td className="py-3 px-3 pl-5">
                   <div className="flex items-center gap-2">
@@ -906,7 +1091,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
 
   // ── Page: Custom Orders ───────────────────────────────────────────────────
 
-  const CustomOrdersPage = (
+  const CustomOrdersPage = () => (
     <div>
       <SectionHeader title="Custom & Bulk Order Requests" />
       <div className="grid gap-4">
@@ -989,12 +1174,736 @@ export default function Admin({ onBack }: { onBack: () => void }) {
 
   // ── Page: Analytics ───────────────────────────────────────────────────────
 
-  const AnalyticsPage = (
+  const AnalyticsPage = () => (
     <div className="space-y-6">
       <SectionHeader title="Analytics & Insights" />
 
       {/* KPI row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard icon="₹" label="Monthly Revenue" value="₹4.21L" trend="+8.4%" color="brass" />
-        <StatCard icon="📦" label="Orders This Month" value="211" trend="+11.2%" color="green" />
-        <StatCard icon="🛒" label="Avg. Order Value" value="₹1,995" trend="+2.1%" color="blue" />
+        <StatCard icon="₹" label="Recorded Revenue" value={money(dashboardSummary.revenue)} sub="From recorded orders" color="brass" />
+        <StatCard icon="📦" label="Orders" value={String(dashboardSummary.orders ?? orders.length)} sub="All recorded orders" color="green" />
+        <StatCard icon="🛒" label="Average Order Value" value={money(orders.length ? orders.reduce((sum, order) => sum + order.total, 0) / orders.length : 0)} sub="Based on loaded orders" color="blue" />
+        <StatCard icon="↩️" label="Returned Orders" value={String(orders.filter(o => o.status === 'Returned').length)} sub="Recorded returns" color="amber" />
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-5">
+        {/* Revenue trend */}
+        <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+          <h3 className="font-semibold text-stone-700 text-sm mb-5">Revenue Trend — 6 Months</h3>
+          <ResponsiveContainer width="100%" height={200}>
+            <AreaChart data={revenueData}>
+              <defs>
+                <linearGradient id="rev2" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={BRASS} stopOpacity={0.2}/>
+                  <stop offset="95%" stopColor={BRASS} stopOpacity={0}/>
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f5f1e8" />
+              <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#78716c' }} />
+              <YAxis tickFormatter={v => `₹${v/1000}k`} tick={{ fontSize: 10, fill: '#78716c' }} />
+              <Tooltip formatter={(v: unknown) => [`₹${Number(v).toLocaleString()}`, "Revenue"]} />
+              <Area type="monotone" dataKey="revenue" stroke={BRASS} strokeWidth={2.5} fill="url(#rev2)" />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Daily orders */}
+        <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+          <h3 className="font-semibold text-stone-700 text-sm mb-5">Daily Orders — This Week</h3>
+          <ResponsiveContainer width="100%" height={200}>
+            <BarChart data={dailyOrders} barSize={28}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f5f1e8" />
+              <XAxis dataKey="day" tick={{ fontSize: 11, fill: '#78716c' }} />
+              <YAxis tick={{ fontSize: 10, fill: '#78716c' }} />
+              <Tooltip formatter={(v: unknown) => [v as number, "Orders"]} />
+              <Bar dataKey="orders" fill={GOLD} radius={[4,4,0,0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Bestsellers */}
+        <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+          <h3 className="font-semibold text-stone-700 text-sm mb-5">🏆 Bestselling Products</h3>
+          <div className="space-y-3">
+            {bestSellers.map((p, i) => (
+              <div key={p.name}>
+                <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-bold w-4" style={{ color: i < 3 ? GOLD : '#78716c' }}>#{i+1}</span>
+                    <span className="text-xs text-stone-700">{p.name}</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-xs font-semibold text-stone-700">{Number(p.stock || 0)} in stock</span>
+                    <p className="text-[10px] text-stone-400">{Number(p.review_count || 0)} reviews</p>
+                  </div>
+                </div>
+                <div className="h-1.5 bg-stone-100 rounded-full overflow-hidden">
+                  <div className="h-full rounded-full" style={{ width: `${Math.min(100, Number(p.stock || 0))}%`, background: i === 0 ? BRASS : GOLD }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Category breakdown */}
+        <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+          <h3 className="font-semibold text-stone-700 text-sm mb-5">Category Revenue Share</h3>
+          <ResponsiveContainer width="100%" height={160}>
+            <PieChart>
+              <Pie data={categoryData} dataKey="value" cx="50%" cy="50%" outerRadius={70} innerRadius={30} paddingAngle={2}>
+                {categoryData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
+              </Pie>
+              <Tooltip formatter={(v: unknown) => [`${v}%`, "Share"]} />
+              <Legend formatter={(value) => <span style={{ fontSize: 11, color: '#78716c' }}>{value}</span>} />
+            </PieChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* Inventory performance */}
+      <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+        <h3 className="font-semibold text-stone-700 text-sm mb-4">Inventory Performance</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <TableHeader cols={['Product', 'Stock', 'Units Sold', 'Turnover Rate', 'Status']} />
+            <tbody>
+              {products.slice(0, 6).map(p => {
+                // Product data does not currently include units sold, so don't treat review_count as sales.
+                return (
+                  <tr key={p.id} className="border-b border-stone-100">
+                    <td className="py-2.5 px-3 pl-5 text-sm text-stone-700">{p.name}</td>
+                    <td className="py-2.5 px-3 text-sm">{p.stock}</td>
+                    <td className="py-2.5 px-3 text-sm text-stone-400">—</td>
+                    <td className="py-2.5 px-3 text-xs text-stone-400">Unavailable</td>
+                    <td className="py-2.5 px-3 pr-5"><StatusBadge status={p.stock === 0 ? 'Inactive' : p.stock < 5 ? 'Draft' : 'Active'} /></td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+
+  // ── Page: Reviews ─────────────────────────────────────────────────────────
+
+  const ReviewsPage = () => (
+    <div>
+      <SectionHeader title="Customer Reviews" />
+      <div className="space-y-4">
+        {reviews.map(r => (
+          <div key={r.id} className="bg-white rounded-xl border border-stone-200 shadow-sm p-5">
+            <div className="flex items-start justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-bold" style={{ background: BRASS }}>{r.customer[0]}</div>
+                <div>
+                  <p className="text-sm font-semibold text-stone-700">{r.customer}</p>
+                  <p className="text-[10px] text-stone-400">{r.product} · {r.date}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="flex text-amber-400 text-sm">{Array.from({length: r.rating}).map((_,i) => <span key={i}>★</span>)}</div>
+                <StatusBadge status={r.status} />
+              </div>
+            </div>
+            <p className="text-sm text-stone-600 mt-3 leading-relaxed italic">"{r.comment}"</p>
+            <div className="flex gap-2 mt-3">
+              {r.status === 'Flagged' && <button className="text-xs text-green-600 hover:underline font-medium">Approve</button>}
+              {r.status === 'Published' && <button className="text-xs text-red-600 hover:underline">Remove</button>}
+              <button className="text-xs text-stone-500 hover:underline">Reply</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
+  // ── Page: Offers ──────────────────────────────────────────────────────────
+
+  const OffersPage = () => (
+    <div>
+      <SectionHeader title="Offers & Discount Codes" action="Create Offer" />
+      <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
+        <table className="w-full">
+          <TableHeader cols={['Code', 'Discount', 'Type', 'Min. Order', 'Times Used', 'Validity', 'Status', 'Actions']} />
+          <tbody>
+            {offers.map(o => (
+              <tr key={o.id} className="border-b border-stone-100 hover:bg-amber-50/30">
+                <td className="py-3 px-3 pl-5 font-mono text-sm font-bold" style={{ color: BRASS }}>{o.code}</td>
+                <td className="py-3 px-3 text-sm font-semibold text-stone-700">{o.discount}</td>
+                <td className="py-3 px-3 text-xs text-stone-500">{o.type}</td>
+                <td className="py-3 px-3 text-xs text-stone-600">₹{o.minOrder.toLocaleString()}</td>
+                <td className="py-3 px-3 text-sm text-stone-600">{o.used}</td>
+                <td className="py-3 px-3 text-xs text-stone-500">{o.validity}</td>
+                <td className="py-3 px-3"><StatusBadge status={o.status} /></td>
+                <td className="py-3 px-3 pr-5">
+                  <div className="flex gap-2">
+                    <button className="text-xs font-medium hover:underline" style={{ color: BRASS }}>Edit</button>
+                    <button className="text-xs text-red-600 hover:underline">Delete</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+
+  // ── Page: Notifications ───────────────────────────────────────────────────
+
+  const NotificationsPage = () => (
+    <div>
+      <SectionHeader title={`Notifications (${unreadCount} unread)`} />
+      <div className="space-y-3">
+        {notifications.map(n => (
+          <div key={n.id} className={`flex items-start gap-4 p-4 rounded-xl border transition-colors ${n.read ? 'bg-white border-stone-200' : 'bg-amber-50/40 border-amber-200/60'}`}>
+            <span className="text-xl flex-shrink-0">{n.type}</span>
+            <div className="flex-1">
+              <p className={`text-sm ${n.read ? 'text-stone-600' : 'text-stone-800 font-medium'}`}>{n.msg}</p>
+              <p className="text-[10px] text-stone-400 mt-1">{n.time}</p>
+            </div>
+            {!n.read && <div className="w-2 h-2 rounded-full bg-amber-500 mt-1 flex-shrink-0" />}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
+  // ── Page: Admin Users ─────────────────────────────────────────────────────
+
+  const AdminUsersPage = () => (
+    <div>
+      <SectionHeader title="Admin Users & Roles" action="Add Admin" />
+      <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
+        <table className="w-full">
+          <TableHeader cols={['Admin', 'Email', 'Role', 'Last Login', 'Status', 'Actions']} />
+          <tbody>
+            {adminUsers.map(u => (
+              <tr key={u.id} className="border-b border-stone-100 hover:bg-amber-50/30">
+                <td className="py-3 px-3 pl-5">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold" style={{ background: u.id === 1 ? BRASS : '#78716c' }}>{(u.name || u.email || 'A')[0]}</div>
+                    <span className="text-sm font-medium text-stone-700">{u.name}</span>
+                    {u.id === 1 && <span className="text-[9px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded font-semibold">YOU</span>}
+                  </div>
+                </td>
+                <td className="py-3 px-3 text-xs text-stone-500">{u.email}</td>
+                <td className="py-3 px-3">
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded" style={{ background: u.role === 'Super Admin' ? '#fef3c7' : '#f5f5f4', color: u.role === 'Super Admin' ? BRASS : '#57534e' }}>
+                    {u.role}
+                  </span>
+                </td>
+                <td className="py-3 px-3 text-xs text-stone-500">{u.lastLogin}</td>
+                <td className="py-3 px-3"><StatusBadge status={u.status} /></td>
+                <td className="py-3 px-3 pr-5">
+                  {u.id !== 1 && (
+                    <div className="flex gap-2">
+                      <button className="text-xs hover:underline" style={{ color: BRASS }}>Edit</button>
+                      <button className="text-xs text-red-600 hover:underline">Remove</button>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Roles legend */}
+      <div className="mt-6 bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-stone-700 mb-4">Role Permissions</h3>
+        <div className="grid md:grid-cols-3 gap-4">
+          {[
+            { role: 'Super Admin', perms: ['Full system access','User management','Settings','All modules'] },
+            { role: 'Manager', perms: ['Products & Inventory','Orders & Customers','Custom orders','Analytics'] },
+            { role: 'Order Manager', perms: ['View & update orders','Customer communication','Shipping management'] },
+          ].map(r => (
+            <div key={r.role} className="bg-stone-50 rounded-lg p-4">
+              <p className="text-xs font-bold text-stone-700 mb-2">{r.role}</p>
+              <ul className="space-y-1">
+                {r.perms.map(p => <li key={p} className="text-[11px] text-stone-500 flex items-center gap-1"><span className="text-green-500">✓</span> {p}</li>)}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+
+  // ── Page: Settings ────────────────────────────────────────────────────────
+
+  const SettingsPage = () => (
+    <div>
+      <SectionHeader title="Settings" />
+      <div className="grid md:grid-cols-2 gap-5">
+        {[
+          { title: 'Store Information', fields: [{ label: 'Store Name', value: 'MRT Metal Mart' }, { label: 'GST Number', value: '27AAFCM1234A1Z5' }, { label: 'Contact Email', value: 'orders@mrtmetalmart.in' }, { label: 'Contact Phone', value: '+91 98765 43210' }] },
+          { title: 'Shipping Settings', fields: [{ label: 'Free Shipping Threshold (₹)', value: '2000' }, { label: 'Standard Shipping Rate (₹)', value: '120' }, { label: 'Express Shipping Rate (₹)', value: '299' }, { label: 'Estimated Delivery Days', value: '5-7' }] },
+        ].map(section => (
+          <div key={section.title} className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+            <h3 className="text-sm font-semibold text-stone-700 mb-4">{section.title}</h3>
+            <div className="space-y-3">
+              {section.fields.map(f => (
+                <div key={f.label}>
+                  <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-400 mb-1">{f.label}</label>
+                  <input type="text" defaultValue={f.value} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600" />
+                </div>
+              ))}
+            </div>
+            <button className="mt-4 px-4 py-2 text-xs font-semibold text-white rounded-lg" style={{ background: BRASS }}>Save Changes</button>
+          </div>
+        ))}
+        <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+          <h3 className="text-sm font-semibold text-stone-700 mb-4">Security Settings</h3>
+          <div className="space-y-3">
+            {[{ label: 'Current Password', type: 'password' }, { label: 'New Password', type: 'password' }, { label: 'Confirm New Password', type: 'password' }].map(f => (
+              <div key={f.label}>
+                <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-400 mb-1">{f.label}</label>
+                <input type={f.type} placeholder="••••••••" className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600" />
+              </div>
+            ))}
+          </div>
+          <button className="mt-4 px-4 py-2 text-xs font-semibold text-white rounded-lg" style={{ background: BRASS }}>Update Password</button>
+        </div>
+        <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
+          <h3 className="text-sm font-semibold text-stone-700 mb-4">Notifications</h3>
+          {[['New order received','Email & SMS'],['Low stock alert','Email'],['Custom order request','Email & SMS'],['Payment failures','Email & SMS'],['New review posted','Email']].map(([event, channel]) => (
+            <div key={event} className="flex items-center justify-between py-2.5 border-b border-stone-100 last:border-0">
+              <div>
+                <p className="text-xs font-medium text-stone-700">{event}</p>
+                <p className="text-[10px] text-stone-400">{channel}</p>
+              </div>
+              <div className="w-10 h-5 rounded-full relative cursor-pointer" style={{ background: BRASS }}>
+                <div className="absolute right-0.5 top-0.5 w-4 h-4 rounded-full bg-white shadow" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+
+  // ── Page: Inventory ───────────────────────────────────────────────────────
+
+  const InventoryPage = () => (
+    <div>
+      <SectionHeader title="Inventory Management" action="Update Stock" />
+      <div className="grid grid-cols-3 gap-4 mb-6">
+        <StatCard icon="📦" label="Total SKUs" value={String(products.length)} color="brass" />
+        <StatCard icon="⚠️" label="Low Stock" value={String(products.filter(p => p.stock > 0 && p.stock <= 10).length)} sub="Below or equal to 10 units" color="amber" />
+        <StatCard icon="🚫" label="Out of Stock" value={String(products.filter(p => p.stock === 0).length)} color="red" />
+      </div>
+      <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
+        <table className="w-full">
+          <TableHeader cols={['SKU', 'Product', 'Category', 'Current Stock', 'Stock Status', 'Last Updated', 'Actions']} />
+          <tbody>
+            {products.map(p => {
+              const stockStatus = p.stock === 0 ? 'Out of Stock' : p.stock <= 5 ? 'Critical' : p.stock <= 10 ? 'Low' : 'Healthy'
+              const stockColor = p.stock === 0 ? 'text-red-600' : p.stock <= 5 ? 'text-orange-600' : p.stock <= 10 ? 'text-amber-600' : 'text-green-600'
+              return (
+                <tr key={p.id} className="border-b border-stone-100 hover:bg-amber-50/30">
+                  <td className="py-2.5 px-3 pl-5 font-mono text-[10px] text-stone-400">{p.sku}</td>
+                  <td className="py-2.5 px-3 text-sm text-stone-700">{p.name}</td>
+                  <td className="py-2.5 px-3 text-xs text-stone-500">{p.category}</td>
+                  <td className="py-2.5 px-3">
+                    <span className={`text-sm font-bold ${stockColor}`}>{p.stock}</span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <span className={`text-[10px] font-semibold ${stockColor}`}>{stockStatus}</span>
+                  </td>
+                  <td className="py-2.5 px-3 text-[10px] text-stone-400">—</td>
+                  <td className="py-2.5 px-3 pr-5">
+                    <button className="text-xs font-medium hover:underline" style={{ color: BRASS }}>Update</button>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+
+  // ── Page: Activity Log ────────────────────────────────────────────────────
+
+  const ActivityLogPage = () => (
+    <div>
+      <SectionHeader title="Activity Log" />
+      <div className="bg-white rounded-xl border border-stone-200 shadow-sm p-5 space-y-0">
+        {activityLog.map((a, idx) => (
+          <div key={`${a.id}-${idx}`} className="flex items-start gap-4 py-3.5 border-b border-stone-100 last:border-0">
+            <div className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs flex-shrink-0" style={{ background: a.type === 'delete' ? '#dc2626' : a.type === 'add' ? '#16a34a' : BRASS }}>
+              {a.type === 'login' ? '→' : a.type === 'delete' ? '✕' : a.type === 'add' ? '+' : '✎'}
+            </div>
+            <div className="flex-1">
+              <p className="text-sm text-stone-700"><span className="font-semibold">{a.user}</span> — {a.action}</p>
+              <p className="text-[10px] text-stone-400 mt-0.5">{a.time}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
+  // ── Simple placeholder for remaining pages ─────────────────────────────────
+
+
+  const QuotationsPage = () => {
+    const [quotationSearch, setQuotationSearch] = useState('')
+    const [quotationStatus, setQuotationStatus] = useState('')
+    const [showQuotationForm, setShowQuotationForm] = useState(false)
+    const [editQuotation, setEditQuotation] = useState<any | null>(null)
+    const [quotationForm, setQuotationForm] = useState({
+      customOrderId: '', userId: '', amount: '', notes: '', status: 'Draft',
+    })
+    const [quotationData, setQuotationData] = useState<any[]>([])
+
+    useEffect(() => {
+      let active = true
+      adminApi.quotations().then((rows: any[]) => {
+        if (active) setQuotationData(Array.isArray(rows) ? rows : [])
+      }).catch(() => {})
+      return () => { active = false }
+    }, [])
+
+    const filteredQuotations = quotationData.filter((q: any) => {
+      const term = quotationSearch.toLowerCase()
+      const matchesSearch = !term ||
+        String(q.id || '').includes(term) ||
+        String(q.custom_order_id || '').includes(term) ||
+        String(q.user_id || '').includes(term) ||
+        String(q.notes || '').toLowerCase().includes(term)
+      const matchesStatus = !quotationStatus || String(q.status || '') === quotationStatus
+      return matchesSearch && matchesStatus
+    })
+
+    const openCreateQuotation = () => {
+      setEditQuotation(null)
+      setQuotationForm({ customOrderId: '', userId: '', amount: '', notes: '', status: 'Draft' })
+      setShowQuotationForm(true)
+    }
+
+    const openEditQuotation = (q: any) => {
+      setEditQuotation(q)
+      setQuotationForm({
+        customOrderId: q.custom_order_id == null ? '' : String(q.custom_order_id),
+        userId: q.user_id == null ? '' : String(q.user_id),
+        amount: q.amount == null ? '' : String(q.amount),
+        notes: q.notes || '',
+        status: q.status || 'Draft',
+      })
+      setShowQuotationForm(true)
+    }
+
+    const saveQuotation = async () => {
+      try {
+        const payload = {
+          customOrderId: quotationForm.customOrderId ? Number(quotationForm.customOrderId) : null,
+          userId: quotationForm.userId ? Number(quotationForm.userId) : null,
+          amount: quotationForm.amount ? Number(quotationForm.amount) : null,
+          notes: quotationForm.notes,
+          status: quotationForm.status,
+        }
+        const saved = editQuotation
+          ? await adminApi.updateQuotation(editQuotation.id, payload)
+          : await adminApi.createQuotation(payload)
+        const rows = Array.isArray(saved) ? saved : null
+        if (rows) setQuotationData(rows)
+        else setQuotationData(await adminApi.quotations())
+        setShowQuotationForm(false)
+        setEditQuotation(null)
+      } catch (error) {
+        setLoginError(error instanceof Error ? error.message : 'Could not save quotation.')
+      }
+    }
+
+    const changeQuotationStatus = async (id: number, status: string) => {
+      try {
+        const updated = await adminApi.quotationStatus(id, status)
+        if (updated && typeof updated === 'object' && 'id' in updated) {
+          setQuotationData(prev => prev.map(q => q.id === id ? { ...q, ...updated } : q))
+        } else {
+          setQuotationData(await adminApi.quotations())
+        }
+      } catch (error) {
+        setLoginError(error instanceof Error ? error.message : 'Could not update quotation status.')
+      }
+    }
+
+    return (
+      <div>
+        <SectionHeader title="Quotations" action="New Quotation" onAction={openCreateQuotation} />
+        <div className="bg-white rounded-xl border border-stone-200 shadow-sm p-4 mb-4">
+          <div className="flex flex-col sm:flex-row gap-3">
+            <input
+              value={quotationSearch}
+              onChange={e => setQuotationSearch(e.target.value)}
+              placeholder="Search quotations..."
+              className="flex-1 px-3 py-2 text-xs border border-stone-200 rounded-lg outline-none focus:border-stone-400"
+            />
+            <select
+              value={quotationStatus}
+              onChange={e => setQuotationStatus(e.target.value)}
+              className="px-3 py-2 text-xs border border-stone-200 rounded-lg bg-white outline-none"
+            >
+              <option value="">All statuses</option>
+              <option value="Draft">Draft</option>
+              <option value="Sent">Sent</option>
+              <option value="Accepted">Accepted</option>
+              <option value="Rejected">Rejected</option>
+              <option value="Expired">Expired</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
+          {filteredQuotations.length === 0 ? (
+            <div className="p-16 text-center">
+              <div className="text-3xl mb-3">◈</div>
+              <p className="text-sm font-semibold text-stone-700">No quotations found</p>
+              <p className="text-xs text-stone-400 mt-1">Create a quotation or wait for quotation data from the API.</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <TableHeader cols={['ID', 'Custom Order', 'Customer', 'Amount', 'Status', 'Created', 'Actions']} />
+                <tbody>
+                  {filteredQuotations.map((q: any) => (
+                    <tr key={q.id} className="border-b border-stone-100 last:border-0 hover:bg-stone-50">
+                      <td className="py-3 px-3 first:pl-5 text-xs font-semibold text-stone-700">#{q.id}</td>
+                      <td className="py-3 px-3 text-xs text-stone-600">{q.custom_order_id ?? '—'}</td>
+                      <td className="py-3 px-3 text-xs text-stone-600">{q.user_id ?? '—'}</td>
+                      <td className="py-3 px-3 text-xs font-semibold text-stone-800">
+                        {q.amount == null ? '—' : '₹' + Number(q.amount).toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-3 px-3"><StatusBadge status={q.status || 'Draft'} /></td>
+                      <td className="py-3 px-3 text-xs text-stone-500">
+                        {q.created_at ? new Date(q.created_at).toLocaleDateString('en-IN') : '—'}
+                      </td>
+                      <td className="py-3 px-3 last:pr-5">
+                        <div className="flex items-center gap-2">
+                          <button onClick={() => openEditQuotation(q)} className="text-[11px] font-semibold text-stone-600 hover:text-stone-900">Edit</button>
+                          <select
+                            value={q.status || 'Draft'}
+                            onChange={e => changeQuotationStatus(Number(q.id), e.target.value)}
+                            className="text-[10px] border border-stone-200 rounded px-1.5 py-1 bg-white"
+                            aria-label={'Change status for quotation ' + q.id}
+                          >
+                            <option value="Draft">Draft</option>
+                            <option value="Sent">Sent</option>
+                            <option value="Accepted">Accepted</option>
+                            <option value="Rejected">Rejected</option>
+                            <option value="Expired">Expired</option>
+                          </select>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {showQuotationForm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-stone-900/50" onClick={() => setShowQuotationForm(false)} />
+            <div className="relative bg-white rounded-xl shadow-2xl w-full max-w-lg p-6">
+              <div className="flex items-center justify-between mb-5">
+                <h3 className="font-bold text-stone-800">{editQuotation ? 'Edit Quotation' : 'New Quotation'}</h3>
+                <button onClick={() => setShowQuotationForm(false)} className="text-stone-400 hover:text-stone-700 text-lg">×</button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="text-xs font-medium text-stone-600">
+                  Custom Order ID
+                  <input value={quotationForm.customOrderId} onChange={e => setQuotationForm(v => ({ ...v, customOrderId: e.target.value }))} className="mt-1 w-full px-3 py-2 text-xs border border-stone-200 rounded-lg" />
+                </label>
+                <label className="text-xs font-medium text-stone-600">
+                  User ID
+                  <input value={quotationForm.userId} onChange={e => setQuotationForm(v => ({ ...v, userId: e.target.value }))} className="mt-1 w-full px-3 py-2 text-xs border border-stone-200 rounded-lg" />
+                </label>
+                <label className="text-xs font-medium text-stone-600">
+                  Amount
+                  <input type="number" min="0" step="0.01" value={quotationForm.amount} onChange={e => setQuotationForm(v => ({ ...v, amount: e.target.value }))} className="mt-1 w-full px-3 py-2 text-xs border border-stone-200 rounded-lg" />
+                </label>
+                <label className="text-xs font-medium text-stone-600">
+                  Status
+                  <select value={quotationForm.status} onChange={e => setQuotationForm(v => ({ ...v, status: e.target.value }))} className="mt-1 w-full px-3 py-2 text-xs border border-stone-200 rounded-lg bg-white">
+                    <option value="Draft">Draft</option>
+                    <option value="Sent">Sent</option>
+                    <option value="Accepted">Accepted</option>
+                    <option value="Rejected">Rejected</option>
+                    <option value="Expired">Expired</option>
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-stone-600 sm:col-span-2">
+                  Notes
+                  <textarea value={quotationForm.notes} onChange={e => setQuotationForm(v => ({ ...v, notes: e.target.value }))} rows={4} className="mt-1 w-full px-3 py-2 text-xs border border-stone-200 rounded-lg resize-none" />
+                </label>
+              </div>
+              <div className="flex justify-end gap-3 mt-6">
+                <button onClick={() => setShowQuotationForm(false)} className="px-4 py-2 text-xs font-semibold text-stone-600 border border-stone-200 rounded-lg">Cancel</button>
+                <button onClick={saveQuotation} className="px-4 py-2 text-xs font-semibold text-white rounded-lg" style={{ background: BRASS }}>
+                  {editQuotation ? 'Save Changes' : 'Create Quotation'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const PlaceholderPage = ({ title }: { title: string }) => (
+    <div>
+      <SectionHeader title={title} />
+      <div className="bg-white rounded-xl border border-stone-200 shadow-sm p-16 text-center">
+        <p className="text-stone-400 text-sm">This section is under development.</p>
+      </div>
+    </div>
+  )
+
+  const renderAdminPage = () => {
+    switch (page) {
+      // These page render functions are declared inside Admin and have no hooks.
+      // Calling them directly keeps their element tree stable while controlled inputs update.
+      // QuotationsPage owns hooks, so it must remain a separate React component.
+      case 'dashboard':     return DashboardPage()
+      case 'products':      return ProductsPage()
+      case 'categories':    return CategoriesPage()
+      case 'inventory':     return InventoryPage()
+      case 'orders':        return OrdersPage()
+      case 'customers':     return CustomersPage()
+      case 'custom-orders': return CustomOrdersPage()
+      case 'quotations':    return <QuotationsPage />
+      case 'reviews':       return ReviewsPage()
+      case 'offers':        return OffersPage()
+      case 'notifications': return NotificationsPage()
+      case 'analytics':     return AnalyticsPage()
+      case 'admin-users':   return AdminUsersPage()
+      case 'settings':      return SettingsPage()
+      case 'activity-log':  return ActivityLogPage()
+      default:              return DashboardPage()
+    }
+  }
+
+  // ── Full Dashboard Layout ─────────────────────────────────────────────────
+
+  return (
+    <div className="relative flex h-screen w-full min-w-0 bg-stone-50 font-body overflow-hidden">
+      {/* Mobile sidebar backdrop */}
+      {sidebarOpen && (
+        <button
+          type="button"
+          aria-label="Close admin navigation"
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-black/40 md:hidden"
+        />
+      )}
+
+      {/* Sidebar */}
+      <aside
+        className={`fixed md:relative inset-y-0 left-0 z-50 flex-shrink-0 flex flex-col transition-all duration-200 overflow-y-auto overflow-x-hidden ${sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'} w-64 ${sidebarOpen ? 'md:w-56' : 'md:w-14'}`}
+        style={{ background: '#1C1308' }}>
+        {/* Sidebar header */}
+        <div className={`flex items-center ${sidebarOpen ? 'justify-between px-4' : 'justify-center'} py-4 border-b border-white/10 flex-shrink-0`}>
+          {sidebarOpen && (
+            <div>
+              <div className="text-white font-bold text-sm leading-none">MRT Metal Mart</div>
+              <div className="text-[9px] tracking-widest uppercase mt-0.5" style={{ color: GOLD }}>Admin Portal</div>
+            </div>
+          )}
+          <button onClick={() => setSidebarOpen(o => !o)} className="text-stone-400 hover:text-white p-1.5 rounded-lg hover:bg-white/5">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d={sidebarOpen ? "M15 19l-7-7 7-7" : "M9 5l7 7-7 7"}/></svg>
+          </button>
+        </div>
+
+        {/* Brass accent strip */}
+        <div className="h-0.5 flex-shrink-0" style={{ background: `linear-gradient(90deg, ${BRASS}, ${GOLD}, ${BRASS})` }} />
+
+        {/* Nav items */}
+        <nav className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
+          {navItem('dashboard', 'Dashboard', '◈')}
+
+          {sidebarOpen && <div className="text-[8px] text-stone-600 uppercase tracking-widest px-4 pt-3 pb-1">Catalog</div>}
+          {navItem('products', 'Products', '⊞')}
+          {navItem('categories', 'Categories', '⊟')}
+          {navItem('inventory', 'Inventory', '◫')}
+
+          {sidebarOpen && <div className="text-[8px] text-stone-600 uppercase tracking-widest px-4 pt-3 pb-1">Commerce</div>}
+          {navItem('orders', 'Orders', '◷')}
+          {navItem('customers', 'Customers', '◎')}
+          {navItem('custom-orders', 'Custom & Bulk', '◈', requests.filter(r => r.status === 'New').length)}
+          {navItem('quotations', 'Quotations', '◈')}
+
+          {sidebarOpen && <div className="text-[8px] text-stone-600 uppercase tracking-widest px-4 pt-3 pb-1">Engagement</div>}
+          {navItem('reviews', 'Reviews', '★')}
+          {navItem('offers', 'Offers & Discounts', '%')}
+          {navItem('notifications', 'Notifications', '◉', unreadCount)}
+          {navItem('analytics', 'Analytics', '◌')}
+
+          {sidebarOpen && <div className="text-[8px] text-stone-600 uppercase tracking-widest px-4 pt-3 pb-1">Admin</div>}
+          {navItem('admin-users', 'Admin Users', '◍')}
+          {navItem('settings', 'Settings', '⊙')}
+          {navItem('activity-log', 'Activity Log', '◈')}
+        </nav>
+
+        {/* Sidebar footer */}
+        <div className="border-t border-white/10 p-3 flex-shrink-0">
+          <button
+            onClick={() => setLoggedIn(false)}
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-stone-400 hover:text-red-400 hover:bg-red-900/20 transition-all"
+          >
+            <span className="text-base flex-shrink-0 w-5 text-center">→</span>
+            {sidebarOpen && <span className="text-[13px]">Logout</span>}
+          </button>
+          {sidebarOpen && (
+            <div className="mt-2 flex items-center gap-2 px-2">
+              <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[10px] font-bold" style={{ background: BRASS }}>S</div>
+              <div>
+                <p className="text-[11px] text-stone-300 font-medium leading-none">Suresh Kumar</p>
+                <p className="text-[9px] text-stone-500 mt-0.5">Super Admin</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main content */}
+      {/* Main content */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        {/* Top bar */}
+        <header className="bg-white border-b border-stone-200 px-3 sm:px-6 py-3.5 flex items-center justify-between gap-2 flex-shrink-0 shadow-sm">
+          <div className="flex items-center gap-3 min-w-0">
+            <button type="button" onClick={() => setSidebarOpen(true)} className="md:hidden p-2 rounded-lg text-stone-500 hover:bg-stone-100" aria-label="Open admin navigation">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
+            </button>
+            <div className="text-xs text-stone-400 truncate">
+              {NAV.find(n => n.id === page)?.label || 'Dashboard'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
+            <div className="hidden sm:flex items-center gap-2 bg-stone-50 border border-stone-200 rounded-lg px-3 py-2">
+              <svg className="w-3.5 h-3.5 text-stone-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              <input placeholder="Quick search…" className="bg-transparent text-xs outline-none w-32 text-stone-600" />
+            </div>
+            <button className="relative p-2 text-stone-500 hover:text-stone-700">
+              <svg className="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+              {unreadCount > 0 && <span className="absolute top-1 right-1 w-3.5 h-3.5 bg-red-500 text-white text-[8px] font-bold rounded-full flex items-center justify-center">{unreadCount}</span>}
+            </button>
+            <button onClick={onBack} className="text-[11px] sm:text-xs font-medium px-2 sm:px-3 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 whitespace-nowrap">
+              ← Back to Store
+            </button>
+          </div>
+        </header>
+
+        {/* Page content */}
+        <main className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-4 lg:p-6">
+          {renderAdminPage()}
+        </main>
+      </div>
+    </div>
+  )
+}
