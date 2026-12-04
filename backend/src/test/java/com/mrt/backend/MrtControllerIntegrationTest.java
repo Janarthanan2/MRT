@@ -23,7 +23,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.sql.init.mode=always",
-        "spring.flyway.enabled=false"
+        "spring.flyway.enabled=false",
+        "mrt.ml.auto-start=false"
 })
 class MrtControllerIntegrationTest {
 
