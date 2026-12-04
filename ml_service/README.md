@@ -1,75 +1,21 @@
-# MRT Metal Mart — HSN ML Service
+# MRT Metal Mart — ML Classification Service (v2)
 
-This service integrates the trained **Item Name → HSN Code** classifier into MRT.
+FastAPI microservice serving multi-target TF-IDF + Logistic Regression classifiers trained on `Item_Master_Categorized.xlsx`:
+- **HSN Code** (`42` classes)
+- **Major Category** (`15` classes)
+- **Product Type** (`17` classes)
 
-## Architecture
+## Quick Start
 
-React frontend
-→ ML API
-→ TF-IDF vectorizer
-→ Logistic Regression
-→ HSN label map
-
-The classifier currently uses the trained model exactly as supplied:
-
-- TF-IDF word features
-- 1–2 gram range
-- 8,983 learned features
-- Logistic Regression
-- 38 HSN classes
-
-## API
-
-### GET /health
-
-Returns model/service readiness.
-
-### POST /predict-category
-
-Request:
-
-```json
-{
-  "itemName": "Brass Traditional Kerala Nilavilakku 18 Inch",
-  "topK": 3
-}
+```bash
+pip install -r requirements.txt
+python train_model.py        # optional if models/*.pkl already exist
+uvicorn app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Response:
+## Endpoints
 
-```json
-{
-  "itemName": "Brass Traditional Kerala Nilavilakku 18 Inch",
-  "hsnCode": "74181010",
-  "confidence": 0.92,
-  "reviewRequired": false,
-  "modelVersion": "hsn-tfidf-logreg-v1",
-  "topPredictions": [
-    {"hsnCode": "74181010", "confidence": 0.92},
-    {"hsnCode": "741810", "confidence": 0.05},
-    {"hsnCode": "741999", "confidence": 0.02}
-  ]
-}
-```
-
-The frontend treats low-confidence predictions as requiring manual review.
-
-## Configuration
-
-`MRT_ML_CORS_ORIGINS`
-: Comma-separated frontend origins.
-
-`MRT_ML_CONFIDENCE_THRESHOLD`
-: Not used; the service variable is `MRT_ML_CONFIDENCE_THRESHOLD` only if you rename the code. The actual supported variable is `MRT_ML_CONFIDENCE_THRESHOLD`.
-
-`MRT_ML_CONFIDENCE_THRESHOLD`
-: Confidence below this value sets `reviewRequired=true`. Default: 0.80.
-
-`MRT_ML_MODEL_PATH`
-: Optional absolute path to the Logistic Regression artifact.
-
-`MRT_ML_VECTORIZER_PATH`
-: Optional absolute path to the TF-IDF artifact.
-
-`MRT_ML_LABEL_MAP_PATH`
-: Optional absolute path to the label map artifact.
+- `GET /health` — Model load status and `modelVersion` (`hsn-cat-prod-tfidf-logreg-v2`)
+- `POST /classify` — Predicts `hsnCode`, `majorCategory`, `productType`, confidences, `reviewRequired`, and top-K candidates
+- `POST /classify/batch` — Batch classification for up to 100 items
+- `POST /predict-category` — Legacy HSN-only endpoint

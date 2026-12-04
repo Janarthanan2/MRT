@@ -50,3 +50,8 @@ backend/target/
 # Local H2 database files
 backend/data/*.mv.db
 backend/data/*.lock.db
+backend/data/*.trace.db
+
+# Python cache
+__pycache__/
+*.pyc

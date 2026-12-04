@@ -8,5 +8,13 @@ export default defineConfig({
   base: process.env.GITHUB_ACTIONS ? '/MRT/' : '/',
   plugins: [react(), tailwindcss()],
   resolve: { alias: { '@': path.resolve(__dirname, './src') } },
+  server: {
+    proxy: {
+      '/api': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+      },
+    },
+  },
   build: { sourcemap: false },
 })

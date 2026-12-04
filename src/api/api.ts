@@ -214,4 +214,7 @@ export const adminApi = {
   updateSettings: (payload: unknown) => put<any>("/admin/settings", payload),
   updatePassword: (payload: unknown) => put<any>("/admin/settings/password", payload),
   activityLog: () => get<any[]>("/admin/activity-log"),
+
+  mlHealth: () => get<any>("/admin/ml/health"),
+  classifyProduct: (itemName: string, topK = 3) => post<any>("/admin/ml/classify", { itemName, topK }),
 }

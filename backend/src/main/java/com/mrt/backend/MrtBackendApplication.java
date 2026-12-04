@@ -1,162 +1,1004 @@
 package com.mrt.backend;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.*;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.web.cors.*;
+
+import java.sql.Statement;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
-import java.sql.Statement;
 
 @SpringBootApplication
+@Import(in.mrt.DataSeeder.class)
 public class MrtBackendApplication {
- public static void main(String[] args){SpringApplication.run(MrtBackendApplication.class,args);}
- @Bean PasswordEncoder passwordEncoder(){return new BCryptPasswordEncoder();}
- @Bean SecurityFilterChain security(HttpSecurity h)throws Exception{return h.csrf(c->c.disable()).cors(c->{}).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authorizeHttpRequests(a->a.requestMatchers(HttpMethod.OPTIONS,"/**").permitAll().anyRequest().permitAll()).build();}
- @Bean WebMvcConfigurer adminAuthorization(MrtController controller){return new WebMvcConfigurer(){@Override public void addInterceptors(InterceptorRegistry registry){registry.addInterceptor(new HandlerInterceptor(){@Override public boolean preHandle(HttpServletRequest request,HttpServletResponse response,Object handler)throws java.io.IOException{String path=request.getRequestURI();if(!path.startsWith("/api/admin/"))return true;int status=controller.adminAuthorizationStatus(request.getHeader("Authorization"));if(status==200)return true;response.setStatus(status);response.setContentType("application/json");response.getWriter().write(status==401?"{\"success\":false,\"message\":\"Authentication required\"}":"{\"success\":false,\"message\":\"Admin role required\"}");return false;}});}};}
- @Bean CorsConfigurationSource cors(@Value("${mrt.cors-origins}")String origins){CorsConfiguration c=new CorsConfiguration();c.setAllowedOrigins(Arrays.asList(origins.split(",")));c.setAllowedMethods(List.of("*"));c.setAllowedHeaders(List.of("*"));c.setAllowCredentials(true);UrlBasedCorsConfigurationSource s=new UrlBasedCorsConfigurationSource();s.registerCorsConfiguration("/**",c);return s;}
+    public static void main(String[] args) {
+        SpringApplication.run(MrtBackendApplication.class, args);
+    }
+
+    @Bean
+    PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+
+    @Bean
+    SecurityFilterChain security(HttpSecurity h) throws Exception {
+        return h.csrf(c -> c.disable())
+                .cors(c -> {})
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(a -> a
+                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .anyRequest().permitAll())
+                .build();
+    }
+
+    @Bean
+    CorsConfigurationSource cors(@Value("${mrt.cors-origins}") String origins) {
+        CorsConfiguration c = new CorsConfiguration();
+        c.setAllowedOrigins(Arrays.stream(origins.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList());
+        c.setAllowedMethods(List.of("*"));
+        c.setAllowedHeaders(List.of("*"));
+        c.setAllowCredentials(true);
+        UrlBasedCorsConfigurationSource s = new UrlBasedCorsConfigurationSource();
+        s.registerCorsConfiguration("/**", c);
+        return s;
+    }
 }
 
 @RestController
-@CrossOrigin(origins = {"http://localhost:5173", "http://localhost:4173"})
+@CrossOrigin(origins = {"http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://localhost:8443"})
 @RequestMapping("/api")
 class MrtController {
- static final Map<String,Long> tokens=new ConcurrentHashMap<>();
- private final JdbcTemplate db; private final PasswordEncoder enc; private final String adminEmail,adminPassword;
- MrtController(JdbcTemplate db,PasswordEncoder enc,@Value("${mrt.admin-email}")String ae,@Value("${mrt.admin-password}")String ap){this.db=db;this.enc=enc;adminEmail=ae;adminPassword=ap;}
- Map<String,Object> ok(Object d){return Map.of("success",true,"data",d);} Map<String,Object> fail(String m){return Map.of("success",false,"message",m);}
- long insertId(String sql,Object... args){KeyHolder kh=new GeneratedKeyHolder();db.update(conn->{var ps=conn.prepareStatement(sql,Statement.RETURN_GENERATED_KEYS);for(int i=0;i<args.length;i++)ps.setObject(i+1,args[i]);return ps;},kh);Map<String,Object> keys=kh.getKeys();Object key=keys==null?null:(keys.get("ID")!=null?keys.get("ID"):keys.get("id"));return key==null?0:((Number)key).longValue();} long id(Map<String,Object>b,String k){return Long.parseLong(String.valueOf(b.get(k)));}
+    static final Map<String, Long> tokens = new ConcurrentHashMap<>();
 
- @PostMapping("/auth/register") Map<String,Object> register(@RequestBody Map<String,Object>b){String e=String.valueOf(b.get("email")).toLowerCase();if(!db.queryForList("select id from users where email=?",e).isEmpty())return fail("Email already registered");long id=insertId("insert into users(name,email,password_hash,phone) values(?,?,?,?)",b.get("name"),e,enc.encode(String.valueOf(b.get("password"))),b.get("phone"));String t=UUID.randomUUID().toString();tokens.put(t,id);return ok(Map.of("token",t,"user",db.queryForMap("select id,name,email,phone,role,status from users where id=?",id)));}
- @PostMapping("/auth/login") Map<String,Object> login(@RequestBody Map<String,Object>b){String e=String.valueOf(b.get("email")).toLowerCase(),p=String.valueOf(b.get("password"));if(e.equals(adminEmail)&&p.equals(adminPassword)){List<Map<String,Object>>x=db.queryForList("select id from users where email=?",e);long id=x.isEmpty()?insertId("insert into users(name,email,password_hash,role) values(?,?,?,'SUPER_ADMIN')","MRT Admin",e,enc.encode(p)):((Number)x.get(0).get("id")).longValue();String t=UUID.randomUUID().toString();tokens.put(t,id);return ok(Map.of("token",t,"user",db.queryForMap("select id,name,email,role,status from users where id=?",id)));}List<Map<String,Object>>x=db.queryForList("select * from users where email=? and status='ACTIVE'",e);if(x.isEmpty()||!enc.matches(p,String.valueOf(x.get(0).get("password_hash"))))return fail("Invalid email or password");long id=((Number)x.get(0).get("id")).longValue();String t=UUID.randomUUID().toString();tokens.put(t,id);return ok(Map.of("token",t,"user",db.queryForMap("select id,name,email,phone,role,status from users where id=?",id)));}
- @PostMapping("/auth/logout") Map<String,Object> logout(@RequestHeader(value="Authorization",required=false)String h){if(h!=null)tokens.remove(h.replace("Bearer ",""));return ok("Logged out");}
- @GetMapping("/auth/me") Map<String,Object> me(@RequestHeader(value="Authorization",required=false)String h){Long id=h==null?null:tokens.get(h.replace("Bearer ",""));return id==null?fail("Not authenticated"):ok(db.queryForMap("select id,name,email,phone,role,status from users where id=?",id));}
+    private static final String USER_SELECT =
+            "SELECT id, first_name, last_name, " +
+            "TRIM(CONCAT(first_name, CASE WHEN last_name IS NOT NULL AND last_name <> '' THEN CONCAT(' ', last_name) ELSE '' END)) AS name, " +
+            "email, phone, role, CASE WHEN account_locked THEN 'SUSPENDED' ELSE 'ACTIVE' END AS status, created_at " +
+            "FROM users";
 
- @GetMapping("/products") Map<String,Object> products(@RequestParam(required=false)String search){String q="select p.*,c.name category from products p left join categories c on c.id=p.category_id where p.status='ACTIVE'";if(search!=null&&!search.isBlank())q+=" and lower(p.name) like '%"+search.toLowerCase().replace("'","''")+"%'";return ok(db.queryForList(q+" order by p.featured desc,p.id desc"));}
- @GetMapping("/products/{id}") Map<String,Object> product(@PathVariable long id){return ok(db.queryForMap("select p.*,c.name category from products p left join categories c on c.id=p.category_id where p.id=?",id));}
- @GetMapping("/products/{id}/images") Map<String,Object> images(@PathVariable long id){return ok(db.queryForList("select * from product_images where product_id=? order by sort_order,id",id));}
- @GetMapping("/categories") Map<String,Object> cats(){return ok(db.queryForList("select * from categories where active=true order by name"));}
- @GetMapping("/categories/{id}") Map<String,Object> cat(@PathVariable long id){return ok(db.queryForMap("select * from categories where id=?",id));}
+    private final JdbcTemplate db;
+    private final PasswordEncoder enc;
+    private final String adminEmail;
+    private final String adminPassword;
+    private final RestClient mlClient;
 
- private Long auth(String h){return h==null?null:tokens.get(h.replace("Bearer ",""));}
- int adminAuthorizationStatus(String header){Long userId=auth(header);if(userId==null)return 401;List<Map<String,Object>> rows=db.queryForList("select role,status from users where id=?",userId);if(rows.isEmpty())return 401;String status=String.valueOf(rows.get(0).getOrDefault("status","ACTIVE"));if(!"ACTIVE".equalsIgnoreCase(status))return 401;String role=String.valueOf(rows.get(0).getOrDefault("role","CUSTOMER"));return "ADMIN".equalsIgnoreCase(role)||"SUPER_ADMIN".equalsIgnoreCase(role)?200:403;}
- @GetMapping("/cart") Map<String,Object> cart(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForList("select ci.*,p.name,p.price,p.image_url,p.stock from cart_items ci join carts c on c.id=ci.cart_id join products p on p.id=ci.product_id where c.user_id=?",u));}
- @PostMapping("/cart/items") Map<String,Object> addCart(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){Long u=auth(h);if(u==null)return fail("Authentication required");long p=id(b,"productId");int q=Integer.parseInt(String.valueOf(b.getOrDefault("quantity",1)));List<Map<String,Object>>c=db.queryForList("select id from carts where user_id=?",u);long cid=c.isEmpty()?insertId("insert into carts(user_id) values(?)",u):((Number)c.get(0).get("id")).longValue();List<Map<String,Object>>i=db.queryForList("select id,quantity from cart_items where cart_id=? and product_id=?",cid,p);if(i.isEmpty())db.update("insert into cart_items(cart_id,product_id,quantity) values(?,?,?)",cid,p,q);else db.update("update cart_items set quantity=quantity+? where id=?",q,i.get(0).get("id"));return cart(h);}
- @PutMapping("/cart/items/{id}") Map<String,Object> updateCart(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id,@RequestBody Map<String,Object>b){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("update cart_items set quantity=? where id=? and cart_id in(select id from carts where user_id=?)",b.get("quantity"),id,u);return cart(h);}
- @DeleteMapping("/cart/items/{id}") Map<String,Object> delCart(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("delete from cart_items where id=? and cart_id in(select id from carts where user_id=?)",id,u);return cart(h);}
- @GetMapping("/wishlist") Map<String,Object> wishlist(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForList("select w.*,p.name,p.price,p.image_url from wishlists w join products p on p.id=w.product_id where w.user_id=?",u));}
- @PostMapping("/wishlist/items/{id}") Map<String,Object> wish(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");if(db.queryForList("select id from wishlists where user_id=? and product_id=?",u,id).isEmpty())db.update("insert into wishlists(user_id,product_id) values(?,?)",u,id);return wishlist(h);}
- @DeleteMapping("/wishlist/items/{id}") Map<String,Object> unwish(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("delete from wishlists where user_id=? and product_id=?",u,id);return wishlist(h);}
+    MrtController(
+            JdbcTemplate db,
+            PasswordEncoder enc,
+            @Value("${mrt.admin-email}") String adminEmail,
+            @Value("${mrt.admin-password}") String adminPassword,
+            @Value("${mrt.ml.base-url:http://localhost:8000}") String mlBaseUrl
+    ) {
+        this.db = db;
+        this.enc = enc;
+        this.adminEmail = adminEmail;
+        this.adminPassword = adminPassword;
+        this.mlClient = RestClient.builder()
+                .requestFactory(new SimpleClientHttpRequestFactory())
+                .baseUrl(mlBaseUrl.replaceAll("/+$", ""))
+                .build();
+    }
 
- @PostMapping("/custom-orders") Map<String,Object> custom(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){Long u=auth(h);db.update("insert into custom_orders(user_id,name,email,phone,product,quantity,details) values(?,?,?,?,?,?,?)",u,b.get("name"),b.get("email"),b.get("phone"),b.get("product"),b.get("qty"),b.get("details"));return ok("Custom order submitted");}
- @GetMapping("/orders") Map<String,Object> orders(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForList("select * from orders where user_id=? order by created_at desc",u));}
- @GetMapping("/orders/{id}") Map<String,Object> order(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForMap("select * from orders where id=? and user_id=?",id,u));}
- @GetMapping("/reviews/product/{id}") Map<String,Object> reviews(@PathVariable long id){return ok(db.queryForList("select r.*,u.name from reviews r join users u on u.id=r.user_id where r.product_id=? and r.status='APPROVED'",id));}
- @PostMapping("/reviews") Map<String,Object> review(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("insert into reviews(user_id,product_id,rating,title,body) values(?,?,?,?,?)",u,b.get("productId"),b.get("rating"),b.get("title"),b.get("body"));return ok("Review submitted");}
- @GetMapping("/user/profile") Map<String,Object> profile(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);return u==null?fail("Authentication required"):ok(db.queryForMap("select id,name,email,phone,role,status from users where id=?",u));}
- @PutMapping("/user/profile") Map<String,Object> profileUpdate(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("update users set name=?,phone=? where id=?",b.get("name"),b.get("phone"),u);return profile(h);}
+    private Object normalizeValue(Object v) {
+        if (v instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            m.forEach((k, val) -> out.put(k == null ? null : String.valueOf(k).toLowerCase(Locale.ROOT), normalizeValue(val)));
+            return out;
+        }
+        if (v instanceof List<?> list) {
+            return list.stream().map(this::normalizeValue).toList();
+        }
+        return v;
+    }
 
- @GetMapping("/admin/dashboard") Map<String,Object> dashboard(){return ok(Map.of("products",count("products"),"orders",count("orders"),"customers",count("users"),"revenue",db.queryForObject("select coalesce(sum(total),0) from orders",Object.class)));}
- @GetMapping("/admin/products") Map<String,Object> adminProducts(){return ok(db.queryForList("select p.*,c.name category from products p left join categories c on c.id=p.category_id order by p.id desc"));}
- @PostMapping("/admin/products") Map<String,Object> createProduct(@RequestBody Map<String,Object>b){Object category=b.get("category");Long categoryId=null;if(category instanceof Number n){categoryId=n.longValue();}else if(category!=null&&!String.valueOf(category).isBlank()){List<Map<String,Object>> matches=db.queryForList("select id from categories where lower(name)=lower(?)",String.valueOf(category).trim());if(!matches.isEmpty())categoryId=((Number)matches.get(0).get("id")).longValue();}db.update("insert into products(name,category_id,sku,price,original_price,image_url,material,weight,dimensions,description,stock,status,featured,badge,occasion) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",b.get("name"),categoryId,b.get("sku"),b.get("price"),b.get("originalPrice"),b.getOrDefault("image",b.get("imageUrl")),b.get("material"),b.get("weight"),b.get("dimensions"),b.get("description"),b.getOrDefault("stock",0),String.valueOf(b.getOrDefault("status","Active")).toUpperCase(Locale.ROOT),b.getOrDefault("featured",false),b.get("badge"),b.get("occasion"));return adminProducts();}
- @PutMapping("/admin/products/{id}") Map<String,Object> editProduct(@PathVariable long id,@RequestBody Map<String,Object>b){Object category=b.get("category");Long categoryId=null;if(category instanceof Number n){categoryId=n.longValue();}else if(category!=null&&!String.valueOf(category).isBlank()){List<Map<String,Object>> matches=db.queryForList("select id from categories where lower(name)=lower(?)",String.valueOf(category).trim());if(!matches.isEmpty())categoryId=((Number)matches.get(0).get("id")).longValue();}db.update("update products set name=?,category_id=?,sku=?,price=?,original_price=?,image_url=?,material=?,weight=?,dimensions=?,stock=?,description=?,status=? where id=?",b.get("name"),categoryId,b.get("sku"),b.get("price"),b.get("originalPrice"),b.getOrDefault("image",b.get("imageUrl")),b.get("material"),b.get("weight"),b.get("dimensions"),b.getOrDefault("stock",0),b.get("description"),String.valueOf(b.getOrDefault("status","ACTIVE")).toUpperCase(Locale.ROOT),id);return product(id);}
- @DeleteMapping("/admin/products/{id}") Map<String,Object> removeProduct(@PathVariable long id){db.update("delete from product_images where product_id=?",id);db.update("delete from products where id=?",id);return ok("Deleted");}
- @PatchMapping("/admin/products/{id}/status") Map<String,Object> status(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update products set status=? where id=?",b.get("status"),id);return product(id);}
- @PostMapping("/admin/products/{id}/images") Map<String,Object> addImage(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("insert into product_images(product_id,image_url,sort_order) values(?,?,?)",id,b.get("imageUrl"),b.getOrDefault("sortOrder",0));return images(id);}
- @DeleteMapping("/admin/products/{id}/images/{imageId}") Map<String,Object> removeImage(@PathVariable long id,@PathVariable long imageId){db.update("delete from product_images where id=? and product_id=?",imageId,id);return images(id);}
- @GetMapping("/admin/categories") Map<String,Object> adminCats(){return cats();}
- @PostMapping("/admin/categories") Map<String,Object> addCat(@RequestBody Map<String,Object>b){db.update("insert into categories(name,image_url,description) values(?,?,?)",b.get("name"),b.get("imageUrl"),b.get("description"));return cats();}
- @PutMapping("/admin/categories/{id}") Map<String,Object> editCat(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update categories set name=?,image_url=?,description=?,active=? where id=?",b.get("name"),b.get("imageUrl"),b.get("description"),b.getOrDefault("active",true),id);return cats();}
- @DeleteMapping("/admin/categories/{id}") Map<String,Object> removeCat(@PathVariable long id){db.update("delete from categories where id=?",id);return ok("Deleted");}
- @GetMapping("/admin/inventory") Map<String,Object> inventory(){return ok(db.queryForList("select id,name,stock,status from products order by stock"));}@GetMapping("/admin/inventory/low-stock") Map<String,Object> low(){return ok(db.queryForList("select id,name,stock from products where stock<=10 order by stock"));}
- @GetMapping("/admin/orders") Map<String,Object> allOrders(){return ok(db.queryForList("select * from orders order by created_at desc"));}@PatchMapping("/admin/orders/{id}/status") Map<String,Object> orderStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update orders set status=? where id=?",b.get("status"),id);return ok("Updated");}@PatchMapping("/admin/orders/{id}/payment") Map<String,Object> payStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update orders set payment_status=? where id=?",b.get("paymentStatus"),id);return ok("Updated");}
- @GetMapping("/admin/customers") Map<String,Object> customers(){return ok(db.queryForList("select id,name,email,phone,role,status,created_at from users order by id desc"));}@GetMapping("/admin/custom-orders") Map<String,Object> adminCustom(){return ok(db.queryForList("select * from custom_orders order by created_at desc"));}@GetMapping("/admin/quotations") Map<String,Object> quotes(){return ok(db.queryForList("select * from quotations order by created_at desc"));}@GetMapping("/admin/reviews") Map<String,Object> adminReviews(){return ok(db.queryForList("select * from reviews order by created_at desc"));}@GetMapping("/admin/offers") Map<String,Object> offers(){return ok(db.queryForList("select * from offers order by id desc"));}@GetMapping("/admin/notifications") Map<String,Object> notifications(){return ok(db.queryForList("select * from notifications order by created_at desc"));}@GetMapping("/admin/users") Map<String,Object> admins(){return ok(db.queryForList("select id,name,email,phone,role,status,created_at from users order by id desc"));}@GetMapping("/admin/settings") Map<String,Object> settings(){return ok(db.queryForList("select * from admin_settings"));}@GetMapping("/admin/activity-log") Map<String,Object> activity(){return ok(db.queryForList("select * from activity_log order by created_at desc"));}@GetMapping("/admin/analytics/overview") Map<String,Object> overview(){return dashboard();}@GetMapping("/admin/analytics/revenue") Map<String,Object> ar(){return ok(db.queryForList("select cast(created_at as date) as report_date, sum(total) as revenue from orders group by cast(created_at as date) order by report_date desc"));}@GetMapping("/admin/analytics/orders") Map<String,Object> ao(){return ok(db.queryForList("select status,count(*) count from orders group by status"));}@GetMapping("/admin/analytics/products") Map<String,Object> ap(){return ok(db.queryForList("select id,name,stock,rating,review_count from products"));}@GetMapping("/admin/analytics/customers") Map<String,Object> ac(){return ok(db.queryForList("select u.id,u.name,count(o.id) orders,coalesce(sum(o.total),0) total_spent from users u left join orders o on o.user_id=u.id group by u.id,u.name"));}
+    Map<String, Object> normRow(Map<String, Object> row) {
+        if (row == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        row.forEach((k, v) -> out.put(k == null ? null : k.toLowerCase(Locale.ROOT), normalizeValue(v)));
+        return out;
+    }
 
-  @PostMapping("/orders") Map<String,Object> createOrder(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){Long u=auth(h);if(u==null)return fail("Authentication required");String no="MRT-"+System.currentTimeMillis();db.update("insert into orders(user_id,order_number,total,shipping_address) values(?,?,?,?)",u,no,b.getOrDefault("total",0),b.get("shippingAddress"));Map<String,Object> created=db.queryForMap("select * from orders where order_number=?",no);created.put("items",b.getOrDefault("items",List.of()));return ok(created);}
- @PostMapping("/orders/{id}/cancel") Map<String,Object> cancelOrder(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("update orders set status='Cancelled' where id=? and user_id=?",id,u);return order(h,id);}
- @GetMapping("/orders/{id}/tracking") Map<String,Object> tracking(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForMap("select id,order_number,status,payment_status,created_at from orders where id=? and user_id=?",id,u));}
- @PostMapping("/payments/create") Map<String,Object> paymentCreate(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){if(auth(h)==null)return fail("Authentication required");return ok(Map.of("paymentId","PAY-"+System.currentTimeMillis(),"status","CREATED","amount",b.get("amount"))); }
- @PostMapping("/payments/verify") Map<String,Object> paymentVerify(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){if(auth(h)==null)return fail("Authentication required");return ok(Map.of("verified",true));}
- @GetMapping("/payments/{orderId}") Map<String,Object> payment(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long orderId){if(auth(h)==null)return fail("Authentication required");return ok(db.queryForMap("select id,order_number,payment_status,total from orders where id=?",orderId));}
- @GetMapping("/notifications") Map<String,Object> userNotifications(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForList("select * from notifications where user_id=? order by created_at desc",u));}
- @PatchMapping("/notifications/{id}/read") Map<String,Object> userNotificationRead(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("update notifications set read_flag=true where id=? and user_id=?",id,u);return ok("Read");}
- @PatchMapping("/notifications/read-all") Map<String,Object> userNotificationsReadAll(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("update notifications set read_flag=true where user_id=?",u);return ok("All read");}
- @GetMapping("/quotations") Map<String,Object> userQuotes(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForList("select * from quotations where user_id=? order by created_at desc",u));}
- @GetMapping("/quotations/{id}") Map<String,Object> userQuote(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");return ok(db.queryForMap("select * from quotations where id=? and user_id=?",id,u));}
- @PostMapping("/quotations/{id}/accept") Map<String,Object> acceptQuote(@RequestHeader(value="Authorization",required=false)String h,@PathVariable long id){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("update quotations set status='Accepted' where id=? and user_id=?",id,u);return userQuote(h,id);}
+    List<Map<String, Object>> normList(List<Map<String, Object>> rows) {
+        return rows.stream().map(this::normRow).toList();
+    }
 
- @GetMapping("/admin/orders/{id}") Map<String,Object> adminOrder(@PathVariable long id){return ok(db.queryForMap("select * from orders where id=?",id));}
- @PostMapping("/admin/orders/{id}/refund") Map<String,Object> refund(@PathVariable long id){db.update("update orders set status='Returned',payment_status='Refunded' where id=?",id);return adminOrder(id);}
- @GetMapping("/admin/custom-orders/{id}") Map<String,Object> adminCustomOne(@PathVariable long id){return ok(db.queryForMap("select * from custom_orders where id=?",id));}
- @PatchMapping("/admin/custom-orders/{id}/status") Map<String,Object> customStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update custom_orders set status=? where id=?",b.get("status"),id);return adminCustomOne(id);}
- @PostMapping("/admin/custom-orders/{id}/quote") Map<String,Object> customQuote(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("insert into quotations(custom_order_id,amount,notes,status) values(?,?,?,'Sent')",id,b.get("amount"),b.get("notes"));db.update("update custom_orders set status='Quoted' where id=?",id);return ok("Quotation sent");}
- @GetMapping("/admin/reviews/{id}") Map<String,Object> adminReview(@PathVariable long id){return ok(db.queryForMap("select * from reviews where id=?",id));}
- @PatchMapping("/admin/reviews/{id}/status") Map<String,Object> adminReviewStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update reviews set status=? where id=?",b.get("status"),id);return adminReview(id);}
- @DeleteMapping("/admin/reviews/{id}") Map<String,Object> adminReviewDelete(@PathVariable long id){db.update("delete from reviews where id=?",id);return ok("Deleted");}
- @PostMapping("/admin/offers") Map<String,Object> adminOfferCreate(@RequestBody Map<String,Object>b){db.update("insert into offers(code,title,discount_type,discount_value,active) values(?,?,?,?,?)",b.get("code"),b.get("title"),b.get("discountType"),b.get("discountValue"),b.getOrDefault("active",true));return offers();}
- @PutMapping("/admin/offers/{id}") Map<String,Object> adminOfferUpdate(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update offers set code=?,title=?,discount_type=?,discount_value=?,active=? where id=?",b.get("code"),b.get("title"),b.get("discountType"),b.get("discountValue"),b.getOrDefault("active",true),id);return offers();}
- @DeleteMapping("/admin/offers/{id}") Map<String,Object> adminOfferDelete(@PathVariable long id){db.update("delete from offers where id=?",id);return ok("Deleted");}
- @PatchMapping("/admin/offers/{id}/status") Map<String,Object> adminOfferStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update offers set active=? where id=?",b.get("active"),id);return offers();}
- @PatchMapping("/admin/notifications/{id}/read") Map<String,Object> adminNotificationRead(@PathVariable long id){db.update("update notifications set read_flag=true where id=?",id);return ok("Read");}
- @PatchMapping("/admin/notifications/read-all") Map<String,Object> adminNotificationsReadAll(){db.update("update notifications set read_flag=true");return ok("All read");}
- @PostMapping("/admin/users") Map<String,Object> adminUserCreate(@RequestBody Map<String,Object>b){db.update("insert into users(name,email,password_hash,role) values(?,?,?,?)",b.get("name"),b.get("email"),enc.encode(String.valueOf(b.get("password"))),b.getOrDefault("role","MANAGER"));return admins();}
- @PutMapping("/admin/users/{id}") Map<String,Object> adminUserUpdate(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update users set name=?,email=?,role=? where id=?",b.get("name"),b.get("email"),b.get("role"),id);return admins();}
- @DeleteMapping("/admin/users/{id}") Map<String,Object> adminUserDelete(@PathVariable long id){db.update("delete from users where id=?",id);return ok("Deleted");}
- @PatchMapping("/admin/users/{id}/status") Map<String,Object> adminUserStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update users set status=? where id=?",b.get("status"),id);return admins();}
- @PutMapping("/admin/settings") Map<String,Object> adminSettingsSave(@RequestBody Map<String,Object>b){b.forEach((k,v)->db.update("merge into admin_settings(setting_key,setting_value) key(setting_key) values(?,?)",k,String.valueOf(v)));return settings();}
- @PutMapping("/admin/settings/password") Map<String,Object> adminPassword(@RequestHeader(value="Authorization",required=false)String h,@RequestBody Map<String,Object>b){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("update users set password_hash=? where id=?",enc.encode(String.valueOf(b.get("newPassword"))),u);return ok("Password updated");}
- private long count(String t){return Optional.ofNullable(db.queryForObject("select count(*) from "+t,Long.class)).orElse(0L);}
+    Map<String, Object> ok(Object d) {
+        return Map.of("success", true, "data", normalizeValue(d));
+    }
 
- @GetMapping("/products/featured") Map<String,Object> featured(){return ok(db.queryForList("select p.*,c.name category from products p left join categories c on c.id=p.category_id where p.status='ACTIVE' and p.featured=true order by p.id desc"));}
- @GetMapping("/products/offers") Map<String,Object> productOffers(){return ok(db.queryForList("select p.*,c.name category from products p left join categories c on c.id=p.category_id where p.status='ACTIVE' and p.original_price is not null and p.original_price>p.price order by p.id desc"));}
- @GetMapping("/categories/{id}/image") Map<String,Object> categoryImage(@PathVariable long id){return ok(db.queryForMap("select id,image_url from categories where id=?",id));}
- @DeleteMapping("/cart") Map<String,Object> clearCart(@RequestHeader(value="Authorization",required=false)String h){Long u=auth(h);if(u==null)return fail("Authentication required");db.update("delete from cart_items where cart_id in(select id from carts where user_id=?)",u);return cart(h);}
- @GetMapping("/admin/dashboard/revenue") Map<String,Object> dashboardRevenue(){return ar();}
- @GetMapping("/admin/dashboard/orders") Map<String,Object> dashboardOrders(){return ao();}
- @GetMapping("/admin/dashboard/categories") Map<String,Object> dashboardCategories(){return ok(db.queryForList("select c.id,c.name,count(p.id) product_count from categories c left join products p on p.category_id=c.id group by c.id,c.name order by product_count desc"));}
- @GetMapping("/admin/customers/{id}") Map<String,Object> customer(@PathVariable long id){return ok(db.queryForMap("select id,name,email,phone,role,status,created_at from users where id=?",id));}
- @GetMapping("/admin/customers/{id}/orders") Map<String,Object> customerOrders(@PathVariable long id){return ok(db.queryForList("select * from orders where user_id=? order by created_at desc",id));}
- @PatchMapping("/admin/customers/{id}/status") Map<String,Object> customerStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update users set status=? where id=?",b.get("status"),id);return customer(id);}
- @GetMapping("/admin/quotations/{id}") Map<String,Object> adminQuotation(@PathVariable long id){return ok(db.queryForMap("select * from quotations where id=?",id));}
- @PostMapping("/admin/quotations") Map<String,Object> adminQuotationCreate(@RequestBody Map<String,Object>b){db.update("insert into quotations(custom_order_id,user_id,amount,notes,status) values(?,?,?,?,?)",b.get("customOrderId"),b.get("userId"),b.get("amount"),b.get("notes"),b.getOrDefault("status","Draft"));return quotes();}
- @PutMapping("/admin/quotations/{id}") Map<String,Object> adminQuotationUpdate(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update quotations set amount=?,notes=?,status=? where id=?",b.get("amount"),b.get("notes"),b.getOrDefault("status","Draft"),id);return adminQuotation(id);}
- @PatchMapping("/admin/quotations/{id}/status") Map<String,Object> adminQuotationStatus(@PathVariable long id,@RequestBody Map<String,Object>b){db.update("update quotations set status=? where id=?",b.get("status"),id);return adminQuotation(id);}
+    Map<String, Object> fail(String m) {
+        return Map.of("success", false, "message", m);
+    }
+
+    long insertId(String sql, Object... args) {
+        KeyHolder kh = new GeneratedKeyHolder();
+        db.update(conn -> {
+            var ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+            for (int i = 0; i < args.length; i++) {
+                ps.setObject(i + 1, args[i]);
+            }
+            return ps;
+        }, kh);
+        Map<String, Object> keys = kh.getKeys();
+        Object key = keys == null ? null : (keys.get("ID") != null ? keys.get("ID") : keys.get("id"));
+        return key == null ? 0 : ((Number) key).longValue();
+    }
+
+    long id(Map<String, Object> b, String k) {
+        return Long.parseLong(String.valueOf(b.get(k)));
+    }
+
+    private String[] splitName(Object rawName, String fallbackEmail) {
+        String full = rawName == null ? "" : String.valueOf(rawName).trim();
+        if (full.isEmpty()) {
+            String prefix = fallbackEmail != null && fallbackEmail.contains("@")
+                    ? fallbackEmail.substring(0, fallbackEmail.indexOf('@'))
+                    : "Customer";
+            return new String[]{prefix, null};
+        }
+        int idx = full.indexOf(' ');
+        if (idx < 0) return new String[]{full, null};
+        String last = full.substring(idx + 1).trim();
+        return new String[]{full.substring(0, idx), last.isEmpty() ? null : last};
+    }
+
+    private Long auth(String h) {
+        if (h == null || !h.startsWith("Bearer ")) return null;
+        return tokens.get(h.substring(7).trim());
+    }
+
+    int adminAuthorizationStatus(String header) {
+        Long userId = auth(header);
+        if (userId == null) return 401;
+        List<Map<String, Object>> rows = db.queryForList("SELECT role, account_locked FROM users WHERE id=?", userId);
+        if (rows.isEmpty()) return 401;
+        Object locked = rows.get(0).get("account_locked");
+        if (Boolean.TRUE.equals(locked) || "true".equalsIgnoreCase(String.valueOf(locked))) return 401;
+        String role = String.valueOf(rows.get(0).getOrDefault("role", "CUSTOMER")).trim().toUpperCase(Locale.ROOT);
+        return ("ADMIN".equals(role) || "SUPER_ADMIN".equals(role)) ? 200 : 403;
+    }
+
+    // ─── Auth ─────────────────────────────────────────────────────────────────
+
+    @PostMapping("/auth/register")
+    Map<String, Object> register(@RequestBody Map<String, Object> b) {
+        String e = String.valueOf(b.get("email")).trim().toLowerCase(Locale.ROOT);
+        if (!db.queryForList("SELECT id FROM users WHERE email=?", e).isEmpty()) {
+            return fail("Email already registered");
+        }
+        String[] parts = splitName(b.get("name"), e);
+        long id = insertId(
+                "INSERT INTO users(first_name, last_name, email, password_hash, phone, role, email_verified, account_locked) VALUES(?,?,?,?,?,'CUSTOMER',false,false)",
+                parts[0], parts[1], e, enc.encode(String.valueOf(b.get("password"))), b.get("phone")
+        );
+        String t = UUID.randomUUID().toString();
+        tokens.put(t, id);
+        return ok(Map.of("token", t, "user", normRow(db.queryForMap(USER_SELECT + " WHERE id=?", id))));
+    }
+
+    @PostMapping("/auth/login")
+    Map<String, Object> login(@RequestBody Map<String, Object> b) {
+        String e = String.valueOf(b.get("email")).trim().toLowerCase(Locale.ROOT);
+        String p = String.valueOf(b.get("password"));
+        if (e.equals(adminEmail.toLowerCase(Locale.ROOT)) && p.equals(adminPassword)) {
+            List<Map<String, Object>> x = db.queryForList("SELECT id FROM users WHERE email=?", e);
+            long id = x.isEmpty()
+                    ? insertId("INSERT INTO users(first_name, last_name, email, password_hash, role, email_verified, account_locked) VALUES('MRT','Admin',?,?,'SUPER_ADMIN',true,false)", e, enc.encode(p))
+                    : ((Number) x.get(0).get("id")).longValue();
+            String t = UUID.randomUUID().toString();
+            tokens.put(t, id);
+            return ok(Map.of("token", t, "user", normRow(db.queryForMap(USER_SELECT + " WHERE id=?", id))));
+        }
+        List<Map<String, Object>> x = normList(db.queryForList("SELECT * FROM users WHERE email=? AND account_locked=false", e));
+        if (x.isEmpty() || !enc.matches(p, String.valueOf(x.get(0).get("password_hash")))) {
+            return fail("Invalid email or password");
+        }
+        long id = ((Number) x.get(0).get("id")).longValue();
+        db.update("UPDATE users SET last_login_at=CURRENT_TIMESTAMP WHERE id=?", id);
+        String t = UUID.randomUUID().toString();
+        tokens.put(t, id);
+        return ok(Map.of("token", t, "user", normRow(db.queryForMap(USER_SELECT + " WHERE id=?", id))));
+    }
+
+    @PostMapping("/auth/logout")
+    Map<String, Object> logout(@RequestHeader(value = "Authorization", required = false) String h) {
+        if (h != null && h.startsWith("Bearer ")) {
+            tokens.remove(h.substring(7).trim());
+        }
+        return ok("Logged out");
+    }
+
+    @GetMapping("/auth/me")
+    Map<String, Object> me(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long id = auth(h);
+        if (id == null) return fail("Not authenticated");
+        List<Map<String, Object>> rows = normList(db.queryForList(USER_SELECT + " WHERE id=?", id));
+        return rows.isEmpty() ? fail("Not authenticated") : ok(rows.get(0));
+    }
+
+    // ─── Storefront ───────────────────────────────────────────────────────────
+
+    @GetMapping("/products")
+    Map<String, Object> products(@RequestParam(required = false) String search) {
+        String q = "SELECT p.*, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.status='ACTIVE'";
+        if (search != null && !search.isBlank()) {
+            String s = "%" + search.toLowerCase(Locale.ROOT) + "%";
+            return ok(normList(db.queryForList(q + " AND LOWER(p.name) LIKE ? ORDER BY p.featured DESC, p.id DESC", s)));
+        }
+        return ok(normList(db.queryForList(q + " ORDER BY p.featured DESC, p.id DESC")));
+    }
+
+    @GetMapping("/products/{id}")
+    Map<String, Object> product(@PathVariable long id) {
+        return ok(normRow(db.queryForMap("SELECT p.*, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.id=?", id)));
+    }
+
+    @GetMapping("/products/{id}/images")
+    Map<String, Object> images(@PathVariable long id) {
+        return ok(normList(db.queryForList("SELECT * FROM product_images WHERE product_id=? ORDER BY sort_order, id", id)));
+    }
+
+    @GetMapping("/products/featured")
+    Map<String, Object> featured() {
+        return ok(normList(db.queryForList("SELECT p.*, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.status='ACTIVE' AND p.featured=true ORDER BY p.id DESC")));
+    }
+
+    @GetMapping("/products/offers")
+    Map<String, Object> productOffers() {
+        return ok(normList(db.queryForList("SELECT p.*, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.status='ACTIVE' AND p.original_price IS NOT NULL AND p.original_price>p.price ORDER BY p.id DESC")));
+    }
+
+    @GetMapping("/categories")
+    Map<String, Object> cats() {
+        return ok(normList(db.queryForList("SELECT * FROM categories WHERE active=true ORDER BY name")));
+    }
+
+    @GetMapping("/categories/{id}")
+    Map<String, Object> cat(@PathVariable long id) {
+        return ok(db.queryForMap("SELECT * FROM categories WHERE id=?", id));
+    }
+
+    @GetMapping("/categories/{id}/image")
+    Map<String, Object> categoryImage(@PathVariable long id) {
+        return ok(db.queryForMap("SELECT id, image_url FROM categories WHERE id=?", id));
+    }
+
+    // ─── Cart & Wishlist ──────────────────────────────────────────────────────
+
+    @GetMapping("/cart")
+    Map<String, Object> cart(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForList("SELECT ci.*, p.name, p.price, p.image_url, p.stock FROM cart_items ci JOIN carts c ON c.id=ci.cart_id JOIN products p ON p.id=ci.product_id WHERE c.user_id=?", u));
+    }
+
+    @PostMapping("/cart/items")
+    Map<String, Object> addCart(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        long p = id(b, "productId");
+        int q = Integer.parseInt(String.valueOf(b.getOrDefault("quantity", 1)));
+        List<Map<String, Object>> c = db.queryForList("SELECT id FROM carts WHERE user_id=?", u);
+        long cid = c.isEmpty() ? insertId("INSERT INTO carts(user_id) VALUES(?)", u) : ((Number) c.get(0).get("id")).longValue();
+        List<Map<String, Object>> i = db.queryForList("SELECT id, quantity FROM cart_items WHERE cart_id=? AND product_id=?", cid, p);
+        if (i.isEmpty()) db.update("INSERT INTO cart_items(cart_id, product_id, quantity) VALUES(?,?,?)", cid, p, q);
+        else db.update("UPDATE cart_items SET quantity=quantity+? WHERE id=?", q, i.get(0).get("id"));
+        return cart(h);
+    }
+
+    @PutMapping("/cart/items/{id}")
+    Map<String, Object> updateCart(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("UPDATE cart_items SET quantity=? WHERE id=? AND cart_id IN (SELECT id FROM carts WHERE user_id=?)", b.get("quantity"), id, u);
+        return cart(h);
+    }
+
+    @DeleteMapping("/cart/items/{id}")
+    Map<String, Object> delCart(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("DELETE FROM cart_items WHERE id=? AND cart_id IN (SELECT id FROM carts WHERE user_id=?)", id, u);
+        return cart(h);
+    }
+
+    @DeleteMapping("/cart")
+    Map<String, Object> clearCart(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("DELETE FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE user_id=?)", u);
+        return cart(h);
+    }
+
+    @GetMapping("/wishlist")
+    Map<String, Object> wishlist(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForList("SELECT w.*, p.name, p.price, p.image_url FROM wishlists w JOIN products p ON p.id=w.product_id WHERE w.user_id=?", u));
+    }
+
+    @PostMapping("/wishlist/items/{id}")
+    Map<String, Object> wish(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        if (db.queryForList("SELECT id FROM wishlists WHERE user_id=? AND product_id=?", u, id).isEmpty()) {
+            db.update("INSERT INTO wishlists(user_id, product_id) VALUES(?,?)", u, id);
+        }
+        return wishlist(h);
+    }
+
+    @DeleteMapping("/wishlist/items/{id}")
+    Map<String, Object> unwish(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("DELETE FROM wishlists WHERE user_id=? AND product_id=?", u, id);
+        return wishlist(h);
+    }
+
+    // ─── Orders, Custom Orders, Reviews, User ─────────────────────────────────
+
+    @PostMapping("/custom-orders")
+    Map<String, Object> custom(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        db.update("INSERT INTO custom_orders(user_id, name, email, phone, product, quantity, details) VALUES(?,?,?,?,?,?,?)",
+                u, b.get("name"), b.get("email"), b.get("phone"), b.get("product"), b.get("qty"), b.get("details"));
+        return ok("Custom order submitted");
+    }
+
+    @GetMapping("/orders")
+    Map<String, Object> orders(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForList("SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC", u));
+    }
+
+    @GetMapping("/orders/{id}")
+    Map<String, Object> order(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForMap("SELECT * FROM orders WHERE id=? AND user_id=?", id, u));
+    }
+
+    @PostMapping("/orders")
+    Map<String, Object> createOrder(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        String no = "MRT-" + System.currentTimeMillis();
+        db.update("INSERT INTO orders(user_id, order_number, total, shipping_address) VALUES(?,?,?,?)",
+                u, no, b.getOrDefault("total", 0), b.get("shippingAddress"));
+        Map<String, Object> created = db.queryForMap("SELECT * FROM orders WHERE order_number=?", no);
+        created.put("items", b.getOrDefault("items", List.of()));
+        return ok(created);
+    }
+
+    @PostMapping("/orders/{id}/cancel")
+    Map<String, Object> cancelOrder(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("UPDATE orders SET status='Cancelled' WHERE id=? AND user_id=?", id, u);
+        return order(h, id);
+    }
+
+    @GetMapping("/orders/{id}/tracking")
+    Map<String, Object> tracking(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForMap("SELECT id, order_number, status, payment_status, created_at FROM orders WHERE id=? AND user_id=?", id, u));
+    }
+
+    @PostMapping("/payments/create")
+    Map<String, Object> paymentCreate(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        if (auth(h) == null) return fail("Authentication required");
+        return ok(Map.of("paymentId", "PAY-" + System.currentTimeMillis(), "status", "CREATED", "amount", b.get("amount")));
+    }
+
+    @PostMapping("/payments/verify")
+    Map<String, Object> paymentVerify(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        if (auth(h) == null) return fail("Authentication required");
+        return ok(Map.of("verified", true));
+    }
+
+    @GetMapping("/payments/{orderId}")
+    Map<String, Object> payment(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long orderId) {
+        if (auth(h) == null) return fail("Authentication required");
+        return ok(db.queryForMap("SELECT id, order_number, payment_status, total FROM orders WHERE id=?", orderId));
+    }
+
+    @GetMapping("/reviews/product/{id}")
+    Map<String, Object> reviews(@PathVariable long id) {
+        return ok(db.queryForList(
+                "SELECT r.*, TRIM(CONCAT(u.first_name, CASE WHEN u.last_name IS NOT NULL AND u.last_name <> '' THEN CONCAT(' ', u.last_name) ELSE '' END)) AS name " +
+                "FROM reviews r JOIN users u ON u.id=r.user_id WHERE r.product_id=? AND r.status='APPROVED'", id));
+    }
+
+    @PostMapping("/reviews")
+    Map<String, Object> review(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("INSERT INTO reviews(user_id, product_id, rating, title, body) VALUES(?,?,?,?,?)",
+                u, b.get("productId"), b.get("rating"), b.get("title"), b.get("body"));
+        return ok("Review submitted");
+    }
+
+    @GetMapping("/user/profile")
+    Map<String, Object> profile(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        return u == null ? fail("Authentication required") : ok(db.queryForMap(USER_SELECT + " WHERE id=?", u));
+    }
+
+    @PutMapping("/user/profile")
+    Map<String, Object> profileUpdate(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        String[] parts = splitName(b.get("name"), null);
+        db.update("UPDATE users SET first_name=?, last_name=?, phone=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                parts[0], parts[1], b.get("phone"), u);
+        return profile(h);
+    }
+
+    @GetMapping("/notifications")
+    Map<String, Object> userNotifications(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForList("SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC", u));
+    }
+
+    @PatchMapping("/notifications/{id}/read")
+    Map<String, Object> userNotificationRead(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("UPDATE notifications SET read_flag=true WHERE id=? AND user_id=?", id, u);
+        return ok("Read");
+    }
+
+    @PatchMapping("/notifications/read-all")
+    Map<String, Object> userNotificationsReadAll(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("UPDATE notifications SET read_flag=true WHERE user_id=?", u);
+        return ok("All read");
+    }
+
+    @GetMapping("/quotations")
+    Map<String, Object> userQuotes(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForList("SELECT * FROM quotations WHERE user_id=? ORDER BY created_at DESC", u));
+    }
+
+    @GetMapping("/quotations/{id}")
+    Map<String, Object> userQuote(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(db.queryForMap("SELECT * FROM quotations WHERE id=? AND user_id=?", id, u));
+    }
+
+    @PostMapping("/quotations/{id}/accept")
+    Map<String, Object> acceptQuote(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("UPDATE quotations SET status='Accepted' WHERE id=? AND user_id=?", id, u);
+        return userQuote(h, id);
+    }
+
+    // ─── Admin ML Proxy ───────────────────────────────────────────────────────
+
+    @GetMapping("/admin/ml/health")
+    ResponseEntity<Map<String, Object>> mlHealth() {
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = mlClient.get().uri("/health").retrieve().body(Map.class);
+            return ResponseEntity.ok(Map.of("success", true, "data", body == null ? Map.of() : body));
+        } catch (Exception ex) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(fail("ML service unavailable: " + ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/admin/ml/classify")
+    ResponseEntity<Map<String, Object>> mlClassify(@RequestBody Map<String, Object> b) {
+        String itemName = b.get("itemName") == null ? "" : String.valueOf(b.get("itemName")).trim();
+        if (itemName.isEmpty()) {
+            return ResponseEntity.badRequest().body(fail("itemName is required"));
+        }
+        int topK = 3;
+        if (b.get("topK") != null) {
+            try {
+                topK = Math.max(1, Math.min(10, Integer.parseInt(String.valueOf(b.get("topK")))));
+            } catch (NumberFormatException ignored) {
+                topK = 3;
+            }
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = mlClient.post()
+                    .uri("/classify")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("itemName", itemName, "topK", topK))
+                    .retrieve()
+                    .body(Map.class);
+            return ResponseEntity.ok(Map.of("success", true, "data", body == null ? Map.of() : body));
+        } catch (Exception ex) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(fail("ML classification service unavailable: " + ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/admin/ml/classify/batch")
+    ResponseEntity<Map<String, Object>> mlClassifyBatch(@RequestBody Map<String, Object> b) {
+        try {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> body = mlClient.post()
+                    .uri("/classify/batch")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(b)
+                    .retrieve()
+                    .body(List.class);
+            return ResponseEntity.ok(Map.of("success", true, "data", body == null ? List.of() : body));
+        } catch (Exception ex) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(fail("ML batch classification service unavailable: " + ex.getMessage()));
+        }
+    }
+
+    // ─── Admin Console ────────────────────────────────────────────────────────
+
+    @GetMapping("/admin/dashboard")
+    Map<String, Object> dashboard() {
+        return ok(Map.of(
+                "products", count("products"),
+                "orders", count("orders"),
+                "customers", count("users"),
+                "revenue", db.queryForObject("SELECT COALESCE(SUM(total), 0) FROM orders", Object.class)
+        ));
+    }
+
+    @GetMapping("/admin/products")
+    Map<String, Object> adminProducts() {
+        return ok(normList(db.queryForList("SELECT p.*, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id ORDER BY p.id DESC")));
+    }
+
+    private Long resolveCategoryId(Object category) {
+        if (category instanceof Number n) return n.longValue();
+        if (category != null && !String.valueOf(category).isBlank()) {
+            List<Map<String, Object>> matches = db.queryForList("SELECT id FROM categories WHERE LOWER(name)=LOWER(?)", String.valueOf(category).trim());
+            if (!matches.isEmpty()) return ((Number) matches.get(0).get("id")).longValue();
+        }
+        return null;
+    }
+
+    @PostMapping("/admin/products")
+    Map<String, Object> createProduct(@RequestBody Map<String, Object> b) {
+        Long categoryId = resolveCategoryId(b.get("category"));
+        db.update(
+                "INSERT INTO products(name, category_id, sku, price, original_price, image_url, material, weight, dimensions, description, stock, status, featured, badge, occasion) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                b.get("name"), categoryId, b.get("sku"), b.get("price"), b.get("originalPrice"),
+                b.getOrDefault("image", b.get("imageUrl")), b.get("material"), b.get("weight"),
+                b.get("dimensions"), b.get("description"), b.getOrDefault("stock", 0),
+                String.valueOf(b.getOrDefault("status", "Active")).toUpperCase(Locale.ROOT),
+                b.getOrDefault("featured", false), b.get("badge"), b.get("occasion")
+        );
+        return adminProducts();
+    }
+
+    @PutMapping("/admin/products/{id}")
+    Map<String, Object> editProduct(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        Long categoryId = resolveCategoryId(b.get("category"));
+        db.update(
+                "UPDATE products SET name=?, category_id=?, sku=?, price=?, original_price=?, image_url=?, material=?, weight=?, dimensions=?, stock=?, description=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                b.get("name"), categoryId, b.get("sku"), b.get("price"), b.get("originalPrice"),
+                b.getOrDefault("image", b.get("imageUrl")), b.get("material"), b.get("weight"),
+                b.get("dimensions"), b.getOrDefault("stock", 0), b.get("description"),
+                String.valueOf(b.getOrDefault("status", "ACTIVE")).toUpperCase(Locale.ROOT), id
+        );
+        return product(id);
+    }
+
+    @DeleteMapping("/admin/products/{id}")
+    Map<String, Object> removeProduct(@PathVariable long id) {
+        db.update("DELETE FROM product_images WHERE product_id=?", id);
+        db.update("DELETE FROM products WHERE id=?", id);
+        return ok("Deleted");
+    }
+
+    @PatchMapping("/admin/products/{id}/status")
+    Map<String, Object> status(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE products SET status=? WHERE id=?", b.get("status"), id);
+        return product(id);
+    }
+
+    @PostMapping("/admin/products/{id}/images")
+    Map<String, Object> addImage(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("INSERT INTO product_images(product_id, image_url, sort_order) VALUES(?,?,?)", id, b.get("imageUrl"), b.getOrDefault("sortOrder", 0));
+        return images(id);
+    }
+
+    @DeleteMapping("/admin/products/{id}/images/{imageId}")
+    Map<String, Object> removeImage(@PathVariable long id, @PathVariable long imageId) {
+        db.update("DELETE FROM product_images WHERE id=? AND product_id=?", imageId, id);
+        return images(id);
+    }
+
+    @GetMapping("/admin/categories")
+    Map<String, Object> adminCats() {
+        return ok(normList(db.queryForList("SELECT c.*, COUNT(p.id) AS product_count FROM categories c LEFT JOIN products p ON p.category_id=c.id GROUP BY c.id ORDER BY c.name")));
+    }
+
+    @PostMapping("/admin/categories")
+    Map<String, Object> addCat(@RequestBody Map<String, Object> b) {
+        db.update("INSERT INTO categories(name, image_url, description) VALUES(?,?,?)", b.get("name"), b.get("imageUrl"), b.get("description"));
+        return adminCats();
+    }
+
+    @PutMapping("/admin/categories/{id}")
+    Map<String, Object> editCat(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE categories SET name=?, image_url=?, description=?, active=? WHERE id=?", b.get("name"), b.get("imageUrl"), b.get("description"), b.getOrDefault("active", true), id);
+        return adminCats();
+    }
+
+    @DeleteMapping("/admin/categories/{id}")
+    Map<String, Object> removeCat(@PathVariable long id) {
+        db.update("DELETE FROM categories WHERE id=?", id);
+        return ok("Deleted");
+    }
+
+    @GetMapping("/admin/inventory")
+    Map<String, Object> inventory() {
+        return ok(db.queryForList("SELECT id, name, stock, status FROM products ORDER BY stock"));
+    }
+
+    @GetMapping("/admin/inventory/low-stock")
+    Map<String, Object> low() {
+        return ok(db.queryForList("SELECT id, name, stock FROM products WHERE stock<=10 ORDER BY stock"));
+    }
+
+    @GetMapping("/admin/orders")
+    Map<String, Object> allOrders() {
+        return ok(db.queryForList("SELECT * FROM orders ORDER BY created_at DESC"));
+    }
+
+    @PatchMapping("/admin/orders/{id}/status")
+    Map<String, Object> orderStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE orders SET status=? WHERE id=?", b.get("status"), id);
+        return ok("Updated");
+    }
+
+    @PatchMapping("/admin/orders/{id}/payment")
+    Map<String, Object> payStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE orders SET payment_status=? WHERE id=?", b.get("paymentStatus"), id);
+        return ok("Updated");
+    }
+
+    @GetMapping("/admin/customers")
+    Map<String, Object> customers() {
+        return ok(db.queryForList(USER_SELECT + " ORDER BY id DESC"));
+    }
+
+    @GetMapping("/admin/custom-orders")
+    Map<String, Object> adminCustom() {
+        return ok(db.queryForList("SELECT * FROM custom_orders ORDER BY created_at DESC"));
+    }
+
+    @GetMapping("/admin/quotations")
+    Map<String, Object> quotes() {
+        return ok(db.queryForList("SELECT * FROM quotations ORDER BY created_at DESC"));
+    }
+
+    @GetMapping("/admin/reviews")
+    Map<String, Object> adminReviews() {
+        return ok(db.queryForList("SELECT * FROM reviews ORDER BY created_at DESC"));
+    }
+
+    @GetMapping("/admin/offers")
+    Map<String, Object> offers() {
+        return ok(db.queryForList("SELECT * FROM offers ORDER BY id DESC"));
+    }
+
+    @GetMapping("/admin/notifications")
+    Map<String, Object> notifications() {
+        return ok(db.queryForList("SELECT * FROM notifications ORDER BY created_at DESC"));
+    }
+
+    @GetMapping("/admin/users")
+    Map<String, Object> admins() {
+        return ok(db.queryForList(USER_SELECT + " ORDER BY id DESC"));
+    }
+
+    @GetMapping("/admin/settings")
+    Map<String, Object> settings() {
+        return ok(db.queryForList("SELECT * FROM admin_settings"));
+    }
+
+    @GetMapping("/admin/activity-log")
+    Map<String, Object> activity() {
+        return ok(db.queryForList("SELECT * FROM activity_log ORDER BY created_at DESC"));
+    }
+
+    @GetMapping("/admin/analytics/overview")
+    Map<String, Object> overview() {
+        return dashboard();
+    }
+
+    @GetMapping("/admin/analytics/revenue")
+    Map<String, Object> ar() {
+        return ok(db.queryForList("SELECT CAST(created_at AS DATE) AS report_date, SUM(total) AS revenue FROM orders GROUP BY CAST(created_at AS DATE) ORDER BY report_date DESC"));
+    }
+
+    @GetMapping("/admin/analytics/orders")
+    Map<String, Object> ao() {
+        return ok(db.queryForList("SELECT status, COUNT(*) AS count FROM orders GROUP BY status"));
+    }
+
+    @GetMapping("/admin/analytics/products")
+    Map<String, Object> ap() {
+        return ok(db.queryForList("SELECT id, name, stock, rating, review_count FROM products"));
+    }
+
+    @GetMapping("/admin/analytics/customers")
+    Map<String, Object> ac() {
+        return ok(db.queryForList(
+                "SELECT u.id, TRIM(CONCAT(u.first_name, CASE WHEN u.last_name IS NOT NULL AND u.last_name <> '' THEN CONCAT(' ', u.last_name) ELSE '' END)) AS name, " +
+                "COUNT(o.id) AS orders, COALESCE(SUM(o.total), 0) AS total_spent " +
+                "FROM users u LEFT JOIN orders o ON o.user_id=u.id GROUP BY u.id, u.first_name, u.last_name"));
+    }
+
+    @GetMapping("/admin/orders/{id}")
+    Map<String, Object> adminOrder(@PathVariable long id) {
+        return ok(db.queryForMap("SELECT * FROM orders WHERE id=?", id));
+    }
+
+    @PostMapping("/admin/orders/{id}/refund")
+    Map<String, Object> refund(@PathVariable long id) {
+        db.update("UPDATE orders SET status='Returned', payment_status='Refunded' WHERE id=?", id);
+        return adminOrder(id);
+    }
+
+    @GetMapping("/admin/custom-orders/{id}")
+    Map<String, Object> adminCustomOne(@PathVariable long id) {
+        return ok(db.queryForMap("SELECT * FROM custom_orders WHERE id=?", id));
+    }
+
+    @PatchMapping("/admin/custom-orders/{id}/status")
+    Map<String, Object> customStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE custom_orders SET status=? WHERE id=?", b.get("status"), id);
+        return adminCustomOne(id);
+    }
+
+    @PostMapping("/admin/custom-orders/{id}/quote")
+    Map<String, Object> customQuote(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("INSERT INTO quotations(custom_order_id, amount, notes, status) VALUES(?,?,?,'Sent')", id, b.get("amount"), b.get("notes"));
+        db.update("UPDATE custom_orders SET status='Quoted' WHERE id=?", id);
+        return ok("Quotation sent");
+    }
+
+    @GetMapping("/admin/reviews/{id}")
+    Map<String, Object> adminReview(@PathVariable long id) {
+        return ok(db.queryForMap("SELECT * FROM reviews WHERE id=?", id));
+    }
+
+    @PatchMapping("/admin/reviews/{id}/status")
+    Map<String, Object> adminReviewStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE reviews SET status=? WHERE id=?", b.get("status"), id);
+        return adminReview(id);
+    }
+
+    @DeleteMapping("/admin/reviews/{id}")
+    Map<String, Object> adminReviewDelete(@PathVariable long id) {
+        db.update("DELETE FROM reviews WHERE id=?", id);
+        return ok("Deleted");
+    }
+
+    @PostMapping("/admin/offers")
+    Map<String, Object> adminOfferCreate(@RequestBody Map<String, Object> b) {
+        db.update("INSERT INTO offers(code, title, discount_type, discount_value, active) VALUES(?,?,?,?,?)",
+                b.get("code"), b.get("title"), b.get("discountType"), b.get("discountValue"), b.getOrDefault("active", true));
+        return offers();
+    }
+
+    @PutMapping("/admin/offers/{id}")
+    Map<String, Object> adminOfferUpdate(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE offers SET code=?, title=?, discount_type=?, discount_value=?, active=? WHERE id=?",
+                b.get("code"), b.get("title"), b.get("discountType"), b.get("discountValue"), b.getOrDefault("active", true), id);
+        return offers();
+    }
+
+    @DeleteMapping("/admin/offers/{id}")
+    Map<String, Object> adminOfferDelete(@PathVariable long id) {
+        db.update("DELETE FROM offers WHERE id=?", id);
+        return ok("Deleted");
+    }
+
+    @PatchMapping("/admin/offers/{id}/status")
+    Map<String, Object> adminOfferStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE offers SET active=? WHERE id=?", b.get("active"), id);
+        return offers();
+    }
+
+    @PatchMapping("/admin/notifications/{id}/read")
+    Map<String, Object> adminNotificationRead(@PathVariable long id) {
+        db.update("UPDATE notifications SET read_flag=true WHERE id=?", id);
+        return ok("Read");
+    }
+
+    @PatchMapping("/admin/notifications/read-all")
+    Map<String, Object> adminNotificationsReadAll() {
+        db.update("UPDATE notifications SET read_flag=true");
+        return ok("All read");
+    }
+
+    @PostMapping("/admin/users")
+    Map<String, Object> adminUserCreate(@RequestBody Map<String, Object> b) {
+        String email = String.valueOf(b.get("email")).trim().toLowerCase(Locale.ROOT);
+        String[] parts = splitName(b.get("name"), email);
+        db.update("INSERT INTO users(first_name, last_name, email, password_hash, role, email_verified, account_locked) VALUES(?,?,?,?,?,true,false)",
+                parts[0], parts[1], email, enc.encode(String.valueOf(b.get("password"))), b.getOrDefault("role", "STAFF"));
+        return admins();
+    }
+
+    @PutMapping("/admin/users/{id}")
+    Map<String, Object> adminUserUpdate(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        String[] parts = splitName(b.get("name"), null);
+        db.update("UPDATE users SET first_name=?, last_name=?, email=?, role=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                parts[0], parts[1], b.get("email"), b.get("role"), id);
+        return admins();
+    }
+
+    @DeleteMapping("/admin/users/{id}")
+    Map<String, Object> adminUserDelete(@PathVariable long id) {
+        db.update("DELETE FROM users WHERE id=?", id);
+        return ok("Deleted");
+    }
+
+    @PatchMapping("/admin/users/{id}/status")
+    Map<String, Object> adminUserStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        boolean locked = !"ACTIVE".equalsIgnoreCase(String.valueOf(b.get("status")));
+        db.update("UPDATE users SET account_locked=? WHERE id=?", locked, id);
+        return admins();
+    }
+
+    @PutMapping("/admin/settings")
+    Map<String, Object> adminSettingsSave(@RequestBody Map<String, Object> b) {
+        b.forEach((k, v) -> db.update("MERGE INTO admin_settings(setting_key, setting_value) KEY(setting_key) VALUES(?,?)", k, String.valueOf(v)));
+        return settings();
+    }
+
+    @PutMapping("/admin/settings/password")
+    Map<String, Object> adminPassword(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        db.update("UPDATE users SET password_hash=? WHERE id=?", enc.encode(String.valueOf(b.get("newPassword"))), u);
+        return ok("Password updated");
+    }
+
+    @GetMapping("/admin/dashboard/revenue")
+    Map<String, Object> dashboardRevenue() {
+        return ar();
+    }
+
+    @GetMapping("/admin/dashboard/orders")
+    Map<String, Object> dashboardOrders() {
+        return ao();
+    }
+
+    @GetMapping("/admin/dashboard/categories")
+    Map<String, Object> dashboardCategories() {
+        return ok(db.queryForList("SELECT c.id, c.name, COUNT(p.id) AS product_count FROM categories c LEFT JOIN products p ON p.category_id=c.id GROUP BY c.id, c.name ORDER BY product_count DESC"));
+    }
+
+    @GetMapping("/admin/customers/{id}")
+    Map<String, Object> customer(@PathVariable long id) {
+        return ok(db.queryForMap(USER_SELECT + " WHERE id=?", id));
+    }
+
+    @GetMapping("/admin/customers/{id}/orders")
+    Map<String, Object> customerOrders(@PathVariable long id) {
+        return ok(db.queryForList("SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC", id));
+    }
+
+    @PatchMapping("/admin/customers/{id}/status")
+    Map<String, Object> customerStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        boolean locked = !"ACTIVE".equalsIgnoreCase(String.valueOf(b.get("status")));
+        db.update("UPDATE users SET account_locked=? WHERE id=?", locked, id);
+        return customer(id);
+    }
+
+    @GetMapping("/admin/quotations/{id}")
+    Map<String, Object> adminQuotation(@PathVariable long id) {
+        return ok(db.queryForMap("SELECT * FROM quotations WHERE id=?", id));
+    }
+
+    @PostMapping("/admin/quotations")
+    Map<String, Object> adminQuotationCreate(@RequestBody Map<String, Object> b) {
+        db.update("INSERT INTO quotations(custom_order_id, user_id, amount, notes, status) VALUES(?,?,?,?,?)",
+                b.get("customOrderId"), b.get("userId"), b.get("amount"), b.get("notes"), b.getOrDefault("status", "Draft"));
+        return quotes();
+    }
+
+    @PutMapping("/admin/quotations/{id}")
+    Map<String, Object> adminQuotationUpdate(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE quotations SET amount=?, notes=?, status=? WHERE id=?",
+                b.get("amount"), b.get("notes"), b.getOrDefault("status", "Draft"), id);
+        return adminQuotation(id);
+    }
+
+    @PatchMapping("/admin/quotations/{id}/status")
+    Map<String, Object> adminQuotationStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        db.update("UPDATE quotations SET status=? WHERE id=?", b.get("status"), id);
+        return adminQuotation(id);
+    }
+
+    private long count(String t) {
+        return Optional.ofNullable(db.queryForObject("SELECT COUNT(*) FROM " + t, Long.class)).orElse(0L);
+    }
 }
-
 
 /** Enforces server-side authorization for every admin API route. */
 @Configuration
 class AdminApiAuthorizationConfig implements WebMvcConfigurer {
- private final JdbcTemplate db;
- AdminApiAuthorizationConfig(JdbcTemplate db){this.db=db;}
- @Override public void addInterceptors(InterceptorRegistry registry){registry.addInterceptor(new HandlerInterceptor(){
-  @Override public boolean preHandle(HttpServletRequest request,HttpServletResponse response,Object handler)throws Exception{
-   if(!request.getRequestURI().startsWith(request.getContextPath()+"/api/admin/")) return true;
-   String header=request.getHeader("Authorization");
-   String token=header!=null&&header.startsWith("Bearer ")?header.substring(7).trim():"";
-   Long userId=MrtController.tokens.get(token);
-   if(userId==null){response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);response.setContentType("application/json");response.getWriter().write("{\"success\":false,\"message\":\"Authentication required\"}");return false;}
-   List<Map<String,Object>> rows=db.queryForList("select role from users where id=?",userId);
-   String role=rows.isEmpty()||rows.get(0).get("role")==null?"":String.valueOf(rows.get(0).get("role")).trim().toUpperCase(Locale.ROOT);
-   if(!role.equals("ADMIN")&&!role.equals("SUPER_ADMIN")){response.setStatus(HttpServletResponse.SC_FORBIDDEN);response.setContentType("application/json");response.getWriter().write("{\"success\":false,\"message\":\"Admin role required\"}");return false;}
-   return true;
-  }
- });}
+    private final JdbcTemplate db;
+
+    AdminApiAuthorizationConfig(JdbcTemplate db) {
+        this.db = db;
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new HandlerInterceptor() {
+            @Override
+            public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
+                if ("OPTIONS".equalsIgnoreCase(request.getMethod())) return true;
+                if (!request.getRequestURI().startsWith(request.getContextPath() + "/api/admin/")) return true;
+                String header = request.getHeader("Authorization");
+                String token = header != null && header.startsWith("Bearer ") ? header.substring(7).trim() : "";
+                Long userId = MrtController.tokens.get(token);
+                if (userId == null) {
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType("application/json");
+                    response.getWriter().write("{\"success\":false,\"message\":\"Authentication required\"}");
+                    return false;
+                }
+                List<Map<String, Object>> rows = db.queryForList("SELECT role, account_locked FROM users WHERE id=?", userId);
+                if (rows.isEmpty() || Boolean.TRUE.equals(rows.get(0).get("account_locked"))) {
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType("application/json");
+                    response.getWriter().write("{\"success\":false,\"message\":\"Authentication required\"}");
+                    return false;
+                }
+                String role = rows.get(0).get("role") == null ? "" : String.valueOf(rows.get(0).get("role")).trim().toUpperCase(Locale.ROOT);
+                if (!role.equals("ADMIN") && !role.equals("SUPER_ADMIN")) {
+                    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    response.setContentType("application/json");
+                    response.getWriter().write("{\"success\":false,\"message\":\"Admin role required\"}");
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
 }

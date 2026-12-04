@@ -8,7 +8,7 @@ import {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type AdminPage =
-  | 'dashboard' | 'products' | 'categories' | 'inventory'
+  | 'dashboard' | 'products' | 'categories' | 'inventory' | 'ai-classifier'
   | 'orders' | 'customers' | 'custom-orders' | 'quotations'
   | 'reviews' | 'offers' | 'notifications' | 'analytics'
   | 'admin-users' | 'settings' | 'activity-log'
@@ -159,6 +159,7 @@ const NAV = [
   { id: 'products', label: 'Products', icon: '⊞' },
   { id: 'categories', label: 'Categories', icon: '⊟' },
   { id: 'inventory', label: 'Inventory', icon: '◫' },
+  { id: 'ai-classifier', label: 'AI Classifier', icon: '✦' },
   { id: 'orders', label: 'Orders', icon: '◷' },
   { id: 'customers', label: 'Customers', icon: '◎' },
   { id: 'custom-orders', label: 'Custom & Bulk', icon: '◈' },
@@ -228,6 +229,63 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   const [selectedReq, setSelectedReq] = useState<CustomRequest | null>(null)
   const [showQuoteForm, setShowQuoteForm] = useState(false)
   const [quoteForm, setQuoteForm] = useState({ amount: '', validity: '30', notes: '', deliveryDays: '45' })
+
+  // ML v2 Classifier state
+  const [mlQuery, setMlQuery] = useState('')
+  const [mlLoading, setMlLoading] = useState(false)
+  const [mlResult, setMlResult] = useState<any>(null)
+  const [mlError, setMlError] = useState('')
+  const [modalMlLoading, setModalMlLoading] = useState(false)
+  const [modalMlResult, setModalMlResult] = useState<any>(null)
+  const [modalMlError, setModalMlError] = useState('')
+
+  const mapMajorCategoryToStore = (majorCategory: string) => {
+    const lower = (majorCategory || '').toLowerCase()
+    const options = [
+      'Brass Statues & Idols',
+      'Brass Lamps & Diyas',
+      'Brass Pooja Items',
+      'Brass Home Décor',
+      'Brass Vessels & Traditional Items',
+      'Brass Gifts',
+      'Indian Antiques',
+      'Antique-Style Collectibles',
+    ]
+    const exact = options.find(c => c.toLowerCase() === lower)
+    if (exact) return exact
+    if (lower.includes('idol') || lower.includes('statue')) return 'Brass Statues & Idols'
+    if (lower.includes('lamp') || lower.includes('diya') || lower.includes('vilakku')) return 'Brass Lamps & Diyas'
+    if (lower.includes('pooja') || lower.includes('puja') || lower.includes('bell')) return 'Brass Pooja Items'
+    if (lower.includes('urli') || lower.includes('decor') || lower.includes('décor')) return 'Brass Home Décor'
+    if (lower.includes('vessel') || lower.includes('kalash') || lower.includes('utensil')) return 'Brass Vessels & Traditional Items'
+    if (lower.includes('gift')) return 'Brass Gifts'
+    if (lower.includes('antique')) return 'Indian Antiques'
+    return options[0]
+  }
+
+  const runMlClassify = async (itemName: string, target: 'page' | 'modal') => {
+    const trimmed = itemName.trim()
+    if (!trimmed) return
+    if (target === 'page') {
+      setMlLoading(true)
+      setMlError('')
+    } else {
+      setModalMlLoading(true)
+      setModalMlError('')
+    }
+    try {
+      const data = await adminApi.classifyProduct(trimmed, 3)
+      if (target === 'page') setMlResult(data)
+      else setModalMlResult(data)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'ML classification failed'
+      if (target === 'page') setMlError(msg)
+      else setModalMlError(msg)
+    } finally {
+      if (target === 'page') setMlLoading(false)
+      else setModalMlLoading(false)
+    }
+  }
 
   const handleLogin = async () => {
     try {
@@ -822,8 +880,45 @@ export default function Admin({ onBack }: { onBack: () => void }) {
                 { label: 'Weight', key: 'weight', type: 'text', placeholder: '1.2 kg' },
               ].map(f => (
                 <div key={f.key}>
-                  <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-500 mb-1.5">{f.label}</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-500">{f.label}</label>
+                    {f.key === 'name' && (
+                      <button
+                        type="button"
+                        disabled={!productForm.name.trim() || modalMlLoading}
+                        onClick={() => void runMlClassify(productForm.name, 'modal')}
+                        className="text-[11px] font-semibold px-2.5 py-1 rounded border border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        {modalMlLoading ? 'Classifying…' : '✦ AI Classify (ML v2)'}
+                      </button>
+                    )}
+                  </div>
                   <input type={f.type} placeholder={f.placeholder} value={productForm[f.key as keyof typeof productForm] as string} onChange={e => setProductForm(prev => ({ ...prev, [f.key]: e.target.value }))} className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600 transition-colors" />
+                  {f.key === 'name' && modalMlError && (
+                    <p className="mt-1.5 text-xs text-red-600">{modalMlError}</p>
+                  )}
+                  {f.key === 'name' && modalMlResult && (
+                    <div className="mt-2 p-3 rounded-lg bg-amber-50/70 border border-amber-200 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-stone-800">ML Prediction ({modalMlResult.modelVersion})</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${modalMlResult.reviewRequired ? 'bg-amber-200 text-amber-900' : 'bg-green-100 text-green-800'}`}>
+                          {modalMlResult.reviewRequired ? 'Review Recommended' : 'High Confidence'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-1">
+                        <div><span className="text-stone-500 block text-[10px]">HSN Code</span><strong>{modalMlResult.hsnCode}</strong> ({(Number(modalMlResult.hsnConfidence || 0) * 100).toFixed(0)}%)</div>
+                        <div><span className="text-stone-500 block text-[10px]">Major Category</span><strong>{modalMlResult.majorCategory}</strong> ({(Number(modalMlResult.categoryConfidence || 0) * 100).toFixed(0)}%)</div>
+                        <div><span className="text-stone-500 block text-[10px]">Product Type</span><strong>{modalMlResult.productType}</strong> ({(Number(modalMlResult.productTypeConfidence || 0) * 100).toFixed(0)}%)</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setProductForm(prev => ({ ...prev, category: mapMajorCategoryToStore(modalMlResult.majorCategory) }))}
+                        className="text-[11px] font-semibold text-amber-800 hover:underline pt-1"
+                      >
+                        Apply Suggested Category →
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
               <div>
@@ -1765,6 +1860,91 @@ export default function Admin({ onBack }: { onBack: () => void }) {
     </div>
   )
 
+  const AiClassifierPage = () => (
+    <div className="space-y-6">
+      <SectionHeader title="AI Product Classifier (ML v2)" />
+      <p className="text-xs text-stone-500 -mt-4">Predict HSN Code, Major Category, and Product Type via Spring Boot → FastAPI</p>
+      <div className="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <input
+            type="text"
+            value={mlQuery}
+            onChange={e => setMlQuery(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && void runMlClassify(mlQuery, 'page')}
+            placeholder="Enter item name (e.g. Kerala Temple Brass Nilavilakku 18 inch)…"
+            className="flex-1 border border-stone-200 rounded-lg px-4 py-2.5 text-sm outline-none focus:border-amber-600"
+          />
+          <button
+            type="button"
+            disabled={!mlQuery.trim() || mlLoading}
+            onClick={() => void runMlClassify(mlQuery, 'page')}
+            className="px-5 py-2.5 text-sm font-semibold text-white rounded-lg disabled:opacity-50"
+            style={{ background: BRASS }}
+          >
+            {mlLoading ? 'Classifying…' : 'Classify Item'}
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {[
+            'Kerala Temple Brass Nilavilakku 18 inch',
+            'Dancing Ganesha Brass Idol',
+            'Championship Football Gold Trophy',
+            'Die-Struck Brass Sports Medal',
+            'Brass Urli Bowl Floral Rim',
+          ].map(sample => (
+            <button
+              key={sample}
+              type="button"
+              onClick={() => { setMlQuery(sample); void runMlClassify(sample, 'page') }}
+              className="text-xs px-3 py-1 rounded-full bg-stone-100 hover:bg-amber-50 text-stone-700 border border-stone-200"
+            >
+              {sample}
+            </button>
+          ))}
+        </div>
+        {mlError && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{mlError}</div>
+        )}
+        {mlResult && (
+          <div className="space-y-5 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-4">
+              <div>
+                <p className="text-xs text-stone-500">Item: <strong className="text-stone-800">{mlResult.itemName}</strong></p>
+                <p className="text-[11px] text-stone-400">Model: {mlResult.modelVersion}</p>
+              </div>
+              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${mlResult.reviewRequired ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-800'}`}>
+                {mlResult.reviewRequired ? '⚠ Manual Review Recommended (< 80%)' : '✓ High-Confidence Prediction'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[
+                { title: 'HSN Code', value: mlResult.hsnCode, conf: mlResult.hsnConfidence, top: (mlResult.topHsnPredictions || []).map((p: any) => ({ label: p.hsnCode, confidence: p.confidence })) },
+                { title: 'Major Category', value: mlResult.majorCategory, conf: mlResult.categoryConfidence, top: mlResult.topCategoryPredictions || [] },
+                { title: 'Product Type', value: mlResult.productType, conf: mlResult.productTypeConfidence, top: mlResult.topProductTypePredictions || [] },
+              ].map(card => (
+                <div key={card.title} className="p-4 rounded-xl border border-stone-200 bg-stone-50/50 space-y-3">
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-widest text-stone-500">{card.title}</p>
+                    <p className="text-lg font-bold text-stone-900 mt-1">{card.value}</p>
+                    <p className="text-xs text-amber-800 font-medium">{(Number(card.conf || 0) * 100).toFixed(2)}% confidence</p>
+                  </div>
+                  <div className="space-y-1.5 border-t border-stone-200 pt-2">
+                    {card.top.map((cand: any, i: number) => (
+                      <div key={i} className="flex items-center justify-between text-xs">
+                        <span className="text-stone-700 truncate pr-2">{i + 1}. {cand.label}</span>
+                        <span className="font-mono text-stone-500">{(Number(cand.confidence || 0) * 100).toFixed(1)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+
   const renderAdminPage = () => {
     switch (page) {
       // These page render functions are declared inside Admin and have no hooks.
@@ -1774,6 +1954,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
       case 'products':      return ProductsPage()
       case 'categories':    return CategoriesPage()
       case 'inventory':     return InventoryPage()
+      case 'ai-classifier': return AiClassifierPage()
       case 'orders':        return OrdersPage()
       case 'customers':     return CustomersPage()
       case 'custom-orders': return CustomOrdersPage()
@@ -1831,6 +2012,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
           {navItem('products', 'Products', '⊞')}
           {navItem('categories', 'Categories', '⊟')}
           {navItem('inventory', 'Inventory', '◫')}
+          {navItem('ai-classifier', 'AI Classifier', '✦')}
 
           {sidebarOpen && <div className="text-[8px] text-stone-600 uppercase tracking-widest px-4 pt-3 pb-1">Commerce</div>}
           {navItem('orders', 'Orders', '◷')}
