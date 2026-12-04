@@ -100,7 +100,7 @@ public class MrtBackendApplication {
             if (Files.isRegularFile(p)) {
                 try {
                     for (String line : Files.readAllLines(p, StandardCharsets.UTF_8)) {
-                        String trimmed = line.trim();
+                        String trimmed = line.replace("\uFEFF", "").trim();
                         if (trimmed.startsWith("MONGODB_URI=")) {
                             String val = stripQuotes(trimmed.substring("MONGODB_URI=".length()).trim());
                             if (!val.isEmpty()) return val;
