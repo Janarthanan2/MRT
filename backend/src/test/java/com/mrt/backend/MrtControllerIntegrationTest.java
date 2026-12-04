@@ -20,7 +20,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
         "spring.data.mongodb.database=mrt_test",
-        "mrt.ml.auto-start=false"
+        "mrt.ml.auto-start=false",
+        "mrt.seed.default-products=true"
 })
 class MrtControllerIntegrationTest {
 

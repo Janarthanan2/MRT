@@ -1,6 +1,7 @@
 package in.mrt;
 
 import org.bson.Document;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -18,7 +19,10 @@ import java.util.Map;
 public class DataSeeder {
 
     @Bean
-    CommandLineRunner seed(MongoTemplate mongo) {
+    CommandLineRunner seed(
+            MongoTemplate mongo,
+            @Value("${mrt.seed.default-products:false}") boolean seedDefaultProducts
+    ) {
         return args -> {
             if (mongo.count(new Query(), "categories") == 0) {
                 String[] cats = {
@@ -42,7 +46,7 @@ public class DataSeeder {
                 }
             }
 
-            if (mongo.count(new Query(), "products") == 0) {
+            if (seedDefaultProducts && mongo.count(new Query(), "products") == 0) {
                 add(mongo, "Dancing Ganesha Brass Idol", 3L, 2499, 3299, 48, true, "Bestseller", "Puja & Festivals");
                 add(mongo, "Traditional Brass Puja Thali Set", 1L, 1899, 2499, 32, true, null, "Daily Puja");
                 add(mongo, "Antique Brass Hanging Diya", 2L, 1299, null, 25, true, "New Arrival", "Diwali & Puja");
