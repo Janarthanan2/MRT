@@ -6,6 +6,13 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.springframework.beans.factory.annotation.Value;
@@ -42,7 +49,10 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import javax.crypto.SecretKey;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
@@ -1066,6 +1076,178 @@ class MrtController {
     Map<String, Object> removeCat(@PathVariable long id) {
         mongo.remove(Query.query(Criteria.where("id").is(id)), "categories");
         return ok("Deleted");
+    }
+
+    @GetMapping("/admin/categories/template")
+    ResponseEntity<byte[]> categoryExcelTemplate() throws IOException {
+        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Categories");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("Name");
+            header.createCell(1).setCellValue("Description");
+            header.createCell(2).setCellValue("Image URL");
+            header.createCell(3).setCellValue("Active");
+
+            Row sample = sheet.createRow(1);
+            sample.createCell(0).setCellValue("Brass Temple Lamps");
+            sample.createCell(1).setCellValue("Traditional Kerala nilavilakku and hanging diyas");
+            sample.createCell(2).setCellValue("");
+            sample.createCell(3).setCellValue("TRUE");
+
+            for (int c = 0; c < 4; c++) sheet.autoSizeColumn(c);
+            wb.write(bos);
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"categories_template.xlsx\"")
+                    .body(bos.toByteArray());
+        }
+    }
+
+    @PostMapping(value = "/admin/categories/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ResponseEntity<Map<String, Object>> importCategoriesExcel(@RequestParam("file") MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest().body(fail("Excel or CSV file is required"));
+        }
+        String fname = Optional.ofNullable(file.getOriginalFilename()).orElse("").toLowerCase(Locale.ROOT);
+        List<List<String>> rows = new ArrayList<>();
+        try {
+            if (fname.endsWith(".csv")) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (!line.isBlank()) rows.add(parseCsvLine(line));
+                    }
+                }
+            } else {
+                try (Workbook wb = WorkbookFactory.create(file.getInputStream())) {
+                    Sheet sheet = wb.getNumberOfSheets() > 0 ? wb.getSheetAt(0) : null;
+                    if (sheet != null) {
+                        DataFormatter fmt = new DataFormatter();
+                        for (Row r : sheet) {
+                            int last = Math.max(r.getLastCellNum(), (short) 0);
+                            List<String> cells = new ArrayList<>(last);
+                            boolean nonEmpty = false;
+                            for (int c = 0; c < last; c++) {
+                                Cell cell = r.getCell(c, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
+                                String val = cell == null ? "" : fmt.formatCellValue(cell).trim();
+                                if (!val.isEmpty()) nonEmpty = true;
+                                cells.add(val);
+                            }
+                            if (nonEmpty) rows.add(cells);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest().body(fail("Could not parse spreadsheet: " + ex.getMessage()));
+        }
+
+        if (rows.isEmpty()) {
+            return ResponseEntity.badRequest().body(fail("Spreadsheet is empty"));
+        }
+
+        int nameIdx = -1, descIdx = -1, imgIdx = -1, activeIdx = -1;
+        List<String> first = rows.get(0);
+        for (int i = 0; i < first.size(); i++) {
+            String h = first.get(i).trim().toLowerCase(Locale.ROOT).replaceAll("[_\\-]+", " ");
+            if (nameIdx < 0 && Set.of("name", "category", "category name", "major category", "categories").contains(h)) nameIdx = i;
+            else if (descIdx < 0 && Set.of("description", "desc", "details").contains(h)) descIdx = i;
+            else if (imgIdx < 0 && Set.of("image url", "imageurl", "image", "img").contains(h)) imgIdx = i;
+            else if (activeIdx < 0 && Set.of("active", "status", "enabled").contains(h)) activeIdx = i;
+        }
+
+        int startRow = 1;
+        if (nameIdx < 0) {
+            nameIdx = 0;
+            descIdx = first.size() > 1 ? 1 : -1;
+            imgIdx = first.size() > 2 ? 2 : -1;
+            activeIdx = first.size() > 3 ? 3 : -1;
+            startRow = 0;
+        }
+
+        Map<String, String[]> deduped = new LinkedHashMap<>();
+        for (int r = startRow; r < rows.size(); r++) {
+            List<String> row = rows.get(r);
+            String rawName = nameIdx < row.size() ? row.get(nameIdx).trim() : "";
+            if (rawName.isEmpty()) continue;
+            String desc = descIdx >= 0 && descIdx < row.size() ? row.get(descIdx).trim() : "";
+            String img = imgIdx >= 0 && imgIdx < row.size() ? row.get(imgIdx).trim() : "";
+            String act = activeIdx >= 0 && activeIdx < row.size() ? row.get(activeIdx).trim() : "";
+            String key = rawName.toLowerCase(Locale.ROOT);
+            String[] prev = deduped.get(key);
+            if (prev == null) {
+                deduped.put(key, new String[]{rawName, desc, img, act});
+            } else {
+                if (prev[1].isEmpty() && !desc.isEmpty()) prev[1] = desc;
+                if (prev[2].isEmpty() && !img.isEmpty()) prev[2] = img;
+                if (prev[3].isEmpty() && !act.isEmpty()) prev[3] = act;
+            }
+        }
+
+        if (deduped.isEmpty()) {
+            return ResponseEntity.badRequest().body(fail("No valid category rows found in spreadsheet"));
+        }
+
+        int imported = 0;
+        int updated = 0;
+        for (String[] entry : deduped.values()) {
+            String name = entry[0];
+            String desc = entry[1];
+            String img = entry[2];
+            String actStr = entry[3].toLowerCase(Locale.ROOT);
+            boolean active = actStr.isEmpty() || !Set.of("false", "0", "no", "inactive").contains(actStr);
+
+            Document existing = mongo.findOne(
+                    Query.query(Criteria.where("name").regex("^" + java.util.regex.Pattern.quote(name) + "$", "i")),
+                    Document.class,
+                    "categories"
+            );
+            if (existing == null) {
+                long id = nextSeq("categories");
+                Document doc = new Document("_id", id).append("id", id)
+                        .append("name", name)
+                        .append("description", desc.isEmpty() ? null : desc)
+                        .append("image_url", img.isEmpty() ? null : img)
+                        .append("active", active)
+                        .append("status", active ? "ACTIVE" : "INACTIVE");
+                mongo.save(doc, "categories");
+                imported++;
+            } else {
+                Update u = new Update().set("name", name).set("active", active).set("status", active ? "ACTIVE" : "INACTIVE");
+                if (!desc.isEmpty()) u.set("description", desc);
+                if (!img.isEmpty()) u.set("image_url", img);
+                mongo.updateFirst(Query.query(Criteria.where("id").is(existing.get("id"))), u, "categories");
+                updated++;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> refreshed = (List<Map<String, Object>>) adminCats().get("data");
+        return ResponseEntity.ok(ok(Map.of(
+                "imported", imported,
+                "updated", updated,
+                "total", deduped.size(),
+                "categories", refreshed
+        )));
+    }
+
+    private static List<String> parseCsvLine(String line) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch == '"') {
+                inQuotes = !inQuotes;
+            } else if (ch == ',' && !inQuotes) {
+                out.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(ch);
+            }
+        }
+        out.add(cur.toString().trim());
+        return out;
     }
 
     @GetMapping("/admin/inventory")

@@ -202,6 +202,8 @@ export default function Admin({
   const [products, setProducts] = useState<Product[]>([])
   const [categories, setCategories] = useState<Category[]>([])
   const [showCategoryForm, setShowCategoryForm] = useState(false)
+  const [importingCategories, setImportingCategories] = useState(false)
+  const [categoryImportNotice, setCategoryImportNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [editCategory, setEditCategory] = useState<Category | null>(null)
   const [categoryForm, setCategoryForm] = useState({ name: '', imageUrl: '', description: '', active: true })
   const [productSearch, setProductSearch] = useState('')
@@ -1154,9 +1156,100 @@ export default function Admin({
 
   // ── Page: Categories ─────────────────────────────────────────────────────
 
+  const handleCategoryExcelImport = async (file: File | undefined) => {
+    if (!file) return
+    setImportingCategories(true)
+    setCategoryImportNotice(null)
+    try {
+      const res = await adminApi.importCategoriesExcel(file)
+      if (Array.isArray(res?.categories)) {
+        setCategories(res.categories.map((c: any) => ({
+          id: Number(c.id),
+          name: c.name || '',
+          image_url: c.image_url || '',
+          description: c.description || '',
+          active: c.active !== false,
+          status: c.status || '',
+          product_count: Number(c.product_count || 0),
+        })))
+      }
+      setCategoryImportNotice({
+        type: 'ok',
+        text: `Imported ${res.imported} new categor${res.imported === 1 ? 'y' : 'ies'} and updated ${res.updated} existing (${res.total} unique rows processed).`,
+      })
+    } catch (e) {
+      setCategoryImportNotice({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Failed to import Excel file.',
+      })
+    } finally {
+      setImportingCategories(false)
+    }
+  }
+
+  const handleDownloadCategoryTemplate = async () => {
+    try {
+      const blob = await adminApi.downloadCategoriesTemplate()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'categories_template.xlsx'
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      setCategoryImportNotice({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Could not download template.',
+      })
+    }
+  }
+
   const CategoriesPage = () => (
     <div>
-      <SectionHeader title="Categories" action="Add Category" onAction={() => { setEditCategory(null); setCategoryForm({ name: '', imageUrl: '', description: '', active: true }); setShowCategoryForm(true) }} />
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div>
+          <h1 className="text-xl font-bold text-stone-800">Categories</h1>
+          <p className="text-xs text-stone-500 mt-0.5">Add manually or bulk-upload categories from Excel (.xlsx, .xls) or CSV.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleDownloadCategoryTemplate()}
+            className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+          >
+            ⬇ Excel Template
+          </button>
+          <label className="px-4 py-2 text-xs font-semibold rounded-lg border cursor-pointer hover:bg-amber-50/60 transition-colors" style={{ color: BRASS, borderColor: BRASS }}>
+            {importingCategories ? 'Uploading Excel…' : '⬆ Upload Excel'}
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+              className="hidden"
+              disabled={importingCategories}
+              onChange={e => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                void handleCategoryExcelImport(f)
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => { setEditCategory(null); setCategoryForm({ name: '', imageUrl: '', description: '', active: true }); setShowCategoryForm(true) }}
+            className="px-4 py-2 text-xs font-semibold text-white rounded-lg hover:opacity-90"
+            style={{ background: BRASS }}
+          >
+            + Add Category
+          </button>
+        </div>
+      </div>
+
+      {categoryImportNotice && (
+        <div className={`mb-4 p-3 rounded-lg border text-xs flex items-center justify-between ${categoryImportNotice.type === 'ok' ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-700'}`}>
+          <span>{categoryImportNotice.text}</span>
+          <button type="button" onClick={() => setCategoryImportNotice(null)} className="ml-3 opacity-60 hover:opacity-100">✕</button>
+        </div>
+      )}
       <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
         <table className="w-full">
           <TableHeader cols={['Category', 'Description', 'Products', 'Status', 'Actions']} />

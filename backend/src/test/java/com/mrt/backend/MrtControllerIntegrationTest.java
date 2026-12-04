@@ -2,6 +2,9 @@ package com.mrt.backend;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -170,5 +173,35 @@ class MrtControllerIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("PUBLISHED"));
+
+        // Category Excel (.xlsx) template & bulk upload
+        mockMvc.perform(get("/api/admin/categories/template")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+
+        byte[] xlsxBytes;
+        try (XSSFWorkbook wb = new XSSFWorkbook(); java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Categories");
+            Row h = sheet.createRow(0);
+            h.createCell(0).setCellValue("Name");
+            h.createCell(1).setCellValue("Description");
+            Row r1 = sheet.createRow(1);
+            r1.createCell(0).setCellValue("Kerala Temple Bells");
+            r1.createCell(1).setCellValue("Hand-cast bronze and brass temple bells");
+            wb.write(bos);
+            xlsxBytes = bos.toByteArray();
+        }
+
+        MockMultipartFile excelFile = new MockMultipartFile(
+                "file", "categories.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                xlsxBytes
+        );
+        mockMvc.perform(multipart("/api/admin/categories/import")
+                        .file(excelFile)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.imported").value(1));
     }
 }

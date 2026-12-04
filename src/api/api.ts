@@ -155,6 +155,22 @@ export const adminApi = {
   updateCategory: (id: number, payload: unknown) => put<any>(`/admin/categories/${id}`, payload),
   deleteCategory: (id: number) => del<any>(`/admin/categories/${id}`),
   addCategoryImage: (id: number, imageUrl: string) => post<any>(`/admin/categories/${id}/image`, { imageUrl }),
+  importCategoriesExcel: (file: File) => {
+    const fd = new FormData()
+    fd.append("file", file)
+    return request<{ imported: number; updated: number; total: number; categories: any[] }>("/admin/categories/import", {
+      method: "POST",
+      body: fd,
+    })
+  },
+  downloadCategoriesTemplate: async () => {
+    const token = localStorage.getItem("mrt_access_token")
+    const res = await fetch(`${API_BASE}/admin/categories/template`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    if (!res.ok) throw new Error("Could not download template")
+    return res.blob()
+  },
   deleteCategoryImage: (id: number) => del<any>(`/admin/categories/${id}/image`),
 
   inventory: () => get<any[]>("/admin/inventory"),
