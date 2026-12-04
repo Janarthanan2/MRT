@@ -338,7 +338,7 @@ export default function App() {
 
   const filteredProducts = useMemo(() => {
     let list = products.filter((p) => {
-      if (filterCat && p.category !== filterCat) return false
+      if (filterCat && p.category.trim().toLowerCase() !== filterCat.trim().toLowerCase()) return false
       if (p.price > filterMax) return false
       if (filterRating && p.rating < filterRating) return false
       if (filterStock && !p.inStock) return false
@@ -523,7 +523,11 @@ export default function App() {
               setFilterCat("")
               navTo("shop")
             }}
-            className="whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 text-brown-mid hover:text-brass hover:bg-ivory rounded transition-colors"
+            className={`whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 rounded transition-colors ${
+              page === "shop" && filterCat === ""
+                ? "bg-brass text-cream font-medium"
+                : "text-brown-mid hover:text-brass hover:bg-ivory"
+            }`}
           >
             All Products
           </button>
@@ -531,10 +535,14 @@ export default function App() {
             <button
               key={c.id}
               onClick={() => {
-                setFilterCat(c.id)
+                setFilterCat(c.name)
                 navTo("shop")
               }}
-              className="whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 text-brown-mid hover:text-brass hover:bg-ivory rounded transition-colors"
+              className={`whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 rounded transition-colors ${
+                page === "shop" && filterCat === c.name
+                  ? "bg-brass text-cream font-medium"
+                  : "text-brown-mid hover:text-brass hover:bg-ivory"
+              }`}
             >
               {c.name}
             </button>
@@ -1174,6 +1182,22 @@ export default function App() {
         </div>
       </div>
 
+      {/* Mobile category selector */}
+      <div className="md:hidden mb-4">
+        <select
+          value={filterCat}
+          onChange={(e) => setFilterCat(e.target.value)}
+          className="w-full border border-sand bg-cream rounded px-3 py-2 text-xs text-charcoal outline-none focus:border-brass"
+        >
+          <option value="">All Categories ({products.length})</option>
+          {categories.map((c) => (
+            <option key={c.id} value={c.name}>
+              {c.name} ({c.count})
+            </option>
+          ))}
+        </select>
+      </div>
+
       <div className="flex gap-6">
         {/* Filters sidebar */}
         <aside className="hidden md:block w-56 flex-shrink-0">
@@ -1183,29 +1207,35 @@ export default function App() {
                 Category
               </h3>
               <div className="space-y-1.5">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="cat"
-                    checked={filterCat === ""}
-                    onChange={() => setFilterCat("")}
-                    className="accent-amber-700"
-                  />
-                  <span className="text-xs text-brown-mid">All Categories</span>
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="cat"
+                      checked={filterCat === ""}
+                      onChange={() => setFilterCat("")}
+                      className="accent-amber-700"
+                    />
+                    <span className="text-xs text-brown-mid">All Categories</span>
+                  </span>
+                  <span className="text-[10px] text-brown-light">{products.length}</span>
                 </label>
                 {categories.map((c) => (
                   <label
                     key={c.id}
-                    className="flex items-center gap-2 cursor-pointer"
+                    className="flex items-center justify-between gap-2 cursor-pointer"
                   >
-                    <input
-                      type="radio"
-                      name="cat"
-                      checked={filterCat === c.id}
-                      onChange={() => setFilterCat(c.id)}
-                      className="accent-amber-700"
-                    />
-                    <span className="text-xs text-brown-mid">{c.name}</span>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="radio"
+                        name="cat"
+                        checked={filterCat === c.name}
+                        onChange={() => setFilterCat(c.name)}
+                        className="accent-amber-700 flex-shrink-0"
+                      />
+                      <span className="text-xs text-brown-mid truncate" title={c.name}>{c.name}</span>
+                    </span>
+                    <span className="text-[10px] text-brown-light flex-shrink-0">{c.count}</span>
                   </label>
                 ))}
               </div>
@@ -2193,14 +2223,17 @@ export default function App() {
         {[
           {
             title: "Collections",
-            links: [
-              "Brass Idols & Statues",
-              "Lamps & Diyas",
-              "Puja Items",
-              "Home Décor",
-              "Antiques & Collectibles",
-              "Gift Sets",
-            ],
+            links: categories.length > 0
+              ? categories.slice(0, 6).map((c) => c.name)
+              : [
+                  "Idols, Statues & Religious Figures",
+                  "Lamps & Vilakku",
+                  "Pooja & Ritual Items",
+                  "Bowls, Urli & Vessels",
+                  "Home Décor & Decorative Objects",
+                  "Sets & Gift Collections",
+                ],
+            isCategoryCol: true,
           },
           {
             title: "Customer Care",
@@ -2232,12 +2265,24 @@ export default function App() {
             <ul className="space-y-2">
               {col.links.map((l) => (
                 <li key={l}>
-                  <a
-                    href="#"
-                    className="text-xs text-sand/55 hover:text-brass-light transition-colors"
-                  >
-                    {l}
-                  </a>
+                  {"isCategoryCol" in col && col.isCategoryCol ? (
+                    <button
+                      onClick={() => {
+                        setFilterCat(l)
+                        navTo("shop")
+                      }}
+                      className="text-xs text-sand/55 hover:text-brass-light transition-colors text-left"
+                    >
+                      {l}
+                    </button>
+                  ) : (
+                    <a
+                      href="#"
+                      className="text-xs text-sand/55 hover:text-brass-light transition-colors"
+                    >
+                      {l}
+                    </a>
+                  )}
                 </li>
               ))}
             </ul>

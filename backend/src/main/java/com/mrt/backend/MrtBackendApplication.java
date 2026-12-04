@@ -85,7 +85,8 @@ public class MrtBackendApplication {
         SpringApplication app = new SpringApplication(MrtBackendApplication.class);
         app.setDefaultProperties(Map.of(
                 "spring.data.mongodb.uri", normalizedUri,
-                "spring.data.mongodb.database", "mrt_metal_mart"
+                "spring.data.mongodb.database", "mrt_metal_mart",
+                "spring.servlet.multipart.enabled", "true"
         ));
         app.run(args);
     }
@@ -1075,6 +1076,10 @@ class MrtController {
                 .append("featured", Boolean.parseBoolean(String.valueOf(b.getOrDefault("featured", false))))
                 .append("badge", b.get("badge"))
                 .append("occasion", b.get("occasion"))
+                .append("hsn_code", b.getOrDefault("hsnCode", b.get("hsn_code")))
+                .append("product_type", b.getOrDefault("productType", b.get("product_type")))
+                .append("distributor", b.get("distributor"))
+                .append("classification_confidence", b.getOrDefault("classificationConfidence", b.get("classification_confidence")))
                 .append("rating", 0.0)
                 .append("review_count", 0)
                 .append("created_at", Instant.now().toString())
@@ -1109,6 +1114,18 @@ class MrtController {
         }
         if (b.containsKey("occasion")) {
             u.set("occasion", b.get("occasion"));
+        }
+        if (b.containsKey("hsnCode") || b.containsKey("hsn_code")) {
+            u.set("hsn_code", b.getOrDefault("hsnCode", b.get("hsn_code")));
+        }
+        if (b.containsKey("productType") || b.containsKey("product_type")) {
+            u.set("product_type", b.getOrDefault("productType", b.get("product_type")));
+        }
+        if (b.containsKey("distributor")) {
+            u.set("distributor", b.get("distributor"));
+        }
+        if (b.containsKey("classificationConfidence") || b.containsKey("classification_confidence")) {
+            u.set("classification_confidence", b.getOrDefault("classificationConfidence", b.get("classification_confidence")));
         }
         mongo.updateFirst(Query.query(Criteria.where("id").is(id)), u, "products");
         return product(id);
