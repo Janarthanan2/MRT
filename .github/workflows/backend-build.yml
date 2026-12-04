@@ -13,9 +13,16 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
     env:
       SPRING_PROFILES_ACTIVE: test
       JWT_SECRET: ci-test-secret-key-at-least-32-bytes-long
+      SPRING_DATA_MONGODB_URI: mongodb://127.0.0.1:27017/mrt_test
+      SPRING_AUTOCONFIGURE_EXCLUDE: org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration,org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration,de.flapdoodle.embed.mongo.spring.autoconfigure.EmbeddedMongoAutoConfiguration
     defaults:
       run:
         working-directory: backend
