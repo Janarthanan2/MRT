@@ -18,15 +18,32 @@ if (-not $env:JAVA_HOME -or -not (Test-Path "$env:JAVA_HOME\bin\javac.exe") -or 
 }
 Write-Host "Using JAVA_HOME=$env:JAVA_HOME" -ForegroundColor Cyan
 
+function Test-PortListening([int]$Port) {
+  return [bool](Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+}
+
 # Use Atlas profile automatically if MONGODB_URI is set
 $atlasCmd = if ($env:MONGODB_URI) { "`$env:SPRING_PROFILES_ACTIVE='atlas';" } else { "" }
 
 # Start Core Backend (:8081 + auto-starts ML v2 on :8000) and API Gateway (:8080) simultaneously
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$root\backend'; `$env:JAVA_HOME='$env:JAVA_HOME'; $atlasCmd .\mvnw.cmd spring-boot:run"
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$root\gateway'; `$env:JAVA_HOME='$env:JAVA_HOME'; .\mvnw.cmd spring-boot:run"
+if (-not (Test-PortListening 8081)) {
+  Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='MRT Core Backend (8081 + ML 8000)'; Set-Location '$root\backend'; `$env:JAVA_HOME='$env:JAVA_HOME'; $atlasCmd .\mvnw.cmd spring-boot:run"
+} else {
+  Write-Host "Core Backend already listening on :8081 (skipped)." -ForegroundColor Yellow
+}
+
+if (-not (Test-PortListening 8080)) {
+  Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='MRT API Gateway (8080)'; Set-Location '$root\gateway'; `$env:JAVA_HOME='$env:JAVA_HOME'; .\mvnw.cmd spring-boot:run"
+} else {
+  Write-Host "API Gateway already listening on :8080 (skipped)." -ForegroundColor Yellow
+}
 
 if (-not $NoFrontend) {
-  Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$root'; npx vite --host 127.0.0.1 --port 5173"
+  if (-not (Test-PortListening 5173)) {
+    Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='MRT Frontend Vite (5173)'; Set-Location '$root'; npx vite --host 127.0.0.1 --port 5173"
+  } else {
+    Write-Host "Vite Frontend already listening on :5173 (skipped)." -ForegroundColor Yellow
+  }
 }
 
 Write-Host "Started Core Backend (:8081 + ML :8000), API Gateway (:8080)$(if (-not $NoFrontend) { ', and Vite (:5173)' })." -ForegroundColor Green
