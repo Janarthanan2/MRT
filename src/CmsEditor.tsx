@@ -111,11 +111,11 @@ const SECTION_TEMPLATES: Record<string, () => CmsSection> = {
   }),
 }
 
-export default function CmsEditor() {
+export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: string }) {
   const [tab, setTab] = useState<'pages' | 'theme' | 'preview'>('pages')
   const [theme, setTheme] = useState<any>(null)
   const [pages, setPages] = useState<CmsPage[]>([])
-  const [selectedSlug, setSelectedSlug] = useState('home')
+  const [selectedSlug, setSelectedSlug] = useState(initialSlug || 'home')
   const [currentPage, setCurrentPage] = useState<CmsPage | null>(null)
   const [selectedSectionId, setSelectedSectionId] = useState<string>('')
   const [revisions, setRevisions] = useState<any[]>([])
@@ -141,7 +141,8 @@ export default function CmsEditor() {
         if (themeData) setTheme(themeData)
         if (Array.isArray(pageList) && pageList.length) {
           setPages(pageList)
-          const initial = pageList.find((p: CmsPage) => p.slug === 'home') || pageList[0]
+          const targetSlug = initialSlug || 'home'
+          const initial = pageList.find((p: CmsPage) => p.slug === targetSlug) || pageList.find((p: CmsPage) => p.slug === 'home') || pageList[0]
           setSelectedSlug(initial.slug)
           setCurrentPage(initial)
           setSelectedSectionId(initial.sections?.[0]?.id || '')

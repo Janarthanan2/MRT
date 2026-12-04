@@ -174,6 +174,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null)
   const [cartOpen, setCartOpen] = useState(false)
   const [showAdmin, setShowAdmin] = useState(false)
+  const [adminTargetPage, setAdminTargetPage] = useState<'dashboard' | 'cms-editor' | 'products'>('dashboard')
+  const [adminTargetSlug, setAdminTargetSlug] = useState('home')
   const [selectedImg, setSelectedImg] = useState(0)
   const [productQty, setProductQty] = useState(1)
   const [authForm, setAuthForm] = useState({
@@ -201,6 +203,7 @@ export default function App() {
   const [cmsPages, setCmsPages] = useState<Record<string, any>>({})
 
   useEffect(() => {
+    if (showAdmin) return
     let cancelled = false
     const isDraft = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("preview") === "draft"
     Promise.all([productApi.list(), categoryApi.list()])
@@ -243,6 +246,12 @@ export default function App() {
       setCmsPages(map)
     })
 
+    if (!localStorage.getItem("mrt_access_token")) {
+      setIsLoggedIn(false)
+      setAccount(null)
+      return () => { cancelled = true }
+    }
+
     authApi.me().then(async (me) => {
       if (cancelled) return
       setIsLoggedIn(true)
@@ -255,9 +264,14 @@ export default function App() {
       setWishlist(serverWishlist.map((item: any) => Number(item.product_id ?? item.productId ?? item.id)))
       setServerOrders(serverOrderRows)
       userApi.profile().then(profile => { if (!cancelled) setAccount(profile) }).catch(() => {})
-    }).catch(() => {})
+    }).catch(() => {
+      if (!cancelled) {
+        setIsLoggedIn(false)
+        setAccount(null)
+      }
+    })
     return () => { cancelled = true }
-  }, [showToast])
+  }, [showToast, showAdmin])
 
   const cartCount = cart.reduce((s, i) => s + i.qty, 0)
   const cartTotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0)
@@ -2215,7 +2229,18 @@ export default function App() {
     }
   }
 
-  if (showAdmin) return <Admin onBack={() => setShowAdmin(false)} />
+  const isAdminUser = isLoggedIn && ["ADMIN", "SUPER_ADMIN"].includes(String(account?.role || "").toUpperCase())
+  const currentCmsSlug = page === "custom" ? "custom-order" : ["home", "about", "faq", "journal", "contact"].includes(page) ? page : "home"
+
+  if (showAdmin) {
+    return (
+      <Admin
+        initialPage={adminTargetPage}
+        initialCmsSlug={adminTargetSlug}
+        onBack={() => setShowAdmin(false)}
+      />
+    )
+  }
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -2224,6 +2249,36 @@ export default function App() {
       {Footer}
       {CartDrawer}
       {AuthModal}
+
+      {/* Floating Admin Quick-Edit Toolbar when logged in as Admin */}
+      {isAdminUser && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 bg-charcoal text-cream px-3.5 py-2.5 rounded-full shadow-2xl border border-brass-light/40">
+          <span className="text-[11px] font-medium text-brass-pale pl-1">
+            ✦ Admin ({account?.name || "Admin"})
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminTargetPage("cms-editor")
+              setAdminTargetSlug(currentCmsSlug)
+              setShowAdmin(true)
+            }}
+            className="px-3 py-1 text-[11px] font-semibold rounded-full bg-brass text-cream hover:opacity-90 transition-opacity"
+          >
+            ✎ Edit This Page
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminTargetPage("dashboard")
+              setShowAdmin(true)
+            }}
+            className="px-3 py-1 text-[11px] font-medium rounded-full border border-sand/30 text-sand hover:text-cream transition-colors"
+          >
+            Admin Portal →
+          </button>
+        </div>
+      )}
 
       {/* Toast notification */}
       {toast && (

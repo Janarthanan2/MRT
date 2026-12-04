@@ -178,15 +178,24 @@ const NAV = [
 
 // ─── Admin Component ──────────────────────────────────────────────────────────
 
-export default function Admin({ onBack }: { onBack: () => void }) {
+export default function Admin({
+  onBack,
+  initialPage = 'dashboard',
+  initialCmsSlug = 'home',
+}: {
+  onBack: () => void
+  initialPage?: AdminPage
+  initialCmsSlug?: string
+}) {
   const [loggedIn, setLoggedIn] = useState(false)
+  const [sessionChecking, setSessionChecking] = useState(() => Boolean(localStorage.getItem('mrt_access_token')))
   const [loginForm, setLoginForm] = useState({ email: '', password: '', remember: false })
   const [loginError, setLoginError] = useState('')
   const [forgotPw, setForgotPw] = useState(false)
   const [forgotEmail, setForgotEmail] = useState('')
   const [forgotSent, setForgotSent] = useState(false)
 
-  const [page, setPage] = useState<AdminPage>('dashboard')
+  const [page, setPage] = useState<AdminPage>(initialPage)
   const [sidebarOpen, setSidebarOpen] = useState(true)
 
   // Products state
@@ -328,7 +337,10 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   // Restore the authenticated admin session after a page refresh.
   useEffect(() => {
     const token = localStorage.getItem('mrt_access_token')
-    if (!token) return
+    if (!token) {
+      setSessionChecking(false)
+      return
+    }
 
     let cancelled = false
     authApi.me()
@@ -350,6 +362,9 @@ export default function Admin({ onBack }: { onBack: () => void }) {
           localStorage.removeItem('mrt_access_token')
           setLoggedIn(false)
         }
+      })
+      .finally(() => {
+        if (!cancelled) setSessionChecking(false)
       })
 
     return () => { cancelled = true }
@@ -577,6 +592,14 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   const unreadCount = notifications.filter(n => !n.read).length
 
   // ── Login Screen ─────────────────────────────────────────────────────────
+
+  if (sessionChecking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-amber-200 text-xs tracking-widest uppercase" style={{ background: '#1C1308' }}>
+        Restoring Admin Session…
+      </div>
+    )
+  }
 
   if (!loggedIn) {
     return (
@@ -1994,7 +2017,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
       case 'categories':    return CategoriesPage()
       case 'inventory':     return InventoryPage()
       case 'ai-classifier': return AiClassifierPage()
-      case 'cms-editor':    return <CmsEditor />
+      case 'cms-editor':    return <CmsEditor initialSlug={initialCmsSlug} />
       case 'orders':        return OrdersPage()
       case 'customers':     return CustomersPage()
       case 'custom-orders': return CustomOrdersPage()
@@ -2076,7 +2099,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
         {/* Sidebar footer */}
         <div className="border-t border-white/10 p-3 flex-shrink-0">
           <button
-            onClick={() => setLoggedIn(false)}
+            onClick={() => { void authApi.logout(); setLoggedIn(false) }}
             className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-stone-400 hover:text-red-400 hover:bg-red-900/20 transition-all"
           >
             <span className="text-base flex-shrink-0 w-5 text-center">→</span>
