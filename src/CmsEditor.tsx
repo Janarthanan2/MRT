@@ -22,6 +22,110 @@ interface CmsPage {
 
 const BRASS = '#8B6318'
 
+const DEFAULT_THEME = {
+  storeName: 'MRT Metal Mart',
+  tagline: 'Crafted in Pure Brass',
+  logoUrl: '',
+  announcementBar: {
+    enabled: true,
+    text: 'Free shipping on orders above ₹2,000 | Use code FIRSTBUY for 15% off your first order',
+    link: 'catalog',
+    bgColor: '#8B6318',
+    textColor: '#FDF8EE',
+  },
+  colors: {
+    primaryBrass: '#8B6318',
+    accentGold: '#C4991E',
+    background: '#F7F0DF',
+    surface: '#FDF8EE',
+    textPrimary: '#1C1308',
+    textMuted: '#7A5530',
+  },
+  typography: {
+    headingFont: "'Playfair Display', Georgia, serif",
+    bodyFont: "'Outfit', system-ui, sans-serif",
+    baseScale: '100%',
+  },
+  layout: {
+    borderRadius: '12px',
+    containerMaxWidth: '1280px',
+  },
+}
+
+const THEME_PRESETS = [
+  {
+    id: 'default',
+    name: 'MRT Heritage Brass (Default)',
+    description: 'Warm Kerala ivory, antique brass & Playfair serif',
+    colors: DEFAULT_THEME.colors,
+    typography: DEFAULT_THEME.typography,
+    layout: DEFAULT_THEME.layout,
+    announcementBg: '#8B6318',
+    announcementText: '#FDF8EE',
+  },
+  {
+    id: 'ivory-gold',
+    name: 'Temple Ivory & Pure Gold',
+    description: 'Bright pearl cream with luminous festival gold',
+    colors: {
+      primaryBrass: '#9A6E12',
+      accentGold: '#D4A843',
+      background: '#FCF9F2',
+      surface: '#FFFFFF',
+      textPrimary: '#22170A',
+      textMuted: '#85623A',
+    },
+    typography: {
+      headingFont: "'Cormorant Garamond', Georgia, serif",
+      bodyFont: "'Outfit', system-ui, sans-serif",
+      baseScale: '100%',
+    },
+    layout: { borderRadius: '12px', containerMaxWidth: '1280px' },
+    announcementBg: '#9A6E12',
+    announcementText: '#FFFFFF',
+  },
+  {
+    id: 'kansa-bronze',
+    name: 'Antique Kansa Bronze',
+    description: 'Deep bell-metal bronze with earthy parchment tones',
+    colors: {
+      primaryBrass: '#6B4C12',
+      accentGold: '#B08223',
+      background: '#EFE6D5',
+      surface: '#F9F4EA',
+      textPrimary: '#1A1208',
+      textMuted: '#684B2C',
+    },
+    typography: DEFAULT_THEME.typography,
+    layout: { borderRadius: '8px', containerMaxWidth: '1280px' },
+    announcementBg: '#4A2E0E',
+    announcementText: '#F7F0DF',
+  },
+]
+
+function mergeWithDefaultTheme(raw: any) {
+  return {
+    ...DEFAULT_THEME,
+    ...(raw || {}),
+    announcementBar: { ...DEFAULT_THEME.announcementBar, ...(raw?.announcementBar || {}) },
+    colors: { ...DEFAULT_THEME.colors, ...(raw?.colors || {}) },
+    typography: { ...DEFAULT_THEME.typography, ...(raw?.typography || {}) },
+    layout: { ...DEFAULT_THEME.layout, ...(raw?.layout || {}) },
+  }
+}
+
+function applyThemeCssVars(t: any) {
+  if (typeof document === 'undefined' || !t) return
+  const root = document.documentElement.style
+  if (t.colors?.primaryBrass) root.setProperty('--color-brass', t.colors.primaryBrass)
+  if (t.colors?.accentGold) root.setProperty('--color-brass-light', t.colors.accentGold)
+  if (t.colors?.background) root.setProperty('--color-ivory', t.colors.background)
+  if (t.colors?.surface) root.setProperty('--color-cream', t.colors.surface)
+  if (t.colors?.textPrimary) root.setProperty('--color-charcoal', t.colors.textPrimary)
+  if (t.typography?.headingFont) root.setProperty('--font-family-display', t.typography.headingFont)
+  if (t.typography?.bodyFont) root.setProperty('--font-family-body', t.typography.bodyFont)
+}
+
 const SECTION_TEMPLATES: Record<string, () => CmsSection> = {
   hero: () => ({
     id: `hero-${Date.now()}`,
@@ -113,7 +217,7 @@ const SECTION_TEMPLATES: Record<string, () => CmsSection> = {
 
 export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: string }) {
   const [tab, setTab] = useState<'pages' | 'theme' | 'preview'>('pages')
-  const [theme, setTheme] = useState<any>(null)
+  const [theme, setTheme] = useState<any>(DEFAULT_THEME)
   const [pages, setPages] = useState<CmsPage[]>([])
   const [selectedSlug, setSelectedSlug] = useState(initialSlug || 'home')
   const [currentPage, setCurrentPage] = useState<CmsPage | null>(null)
@@ -138,7 +242,7 @@ export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: stri
   useEffect(() => {
     Promise.all([adminApi.cmsTheme(), adminApi.cmsPages()])
       .then(([themeData, pageList]) => {
-        if (themeData) setTheme(themeData)
+        setTheme(mergeWithDefaultTheme(themeData))
         if (Array.isArray(pageList) && pageList.length) {
           setPages(pageList)
           const targetSlug = initialSlug || 'home'
@@ -274,18 +378,36 @@ export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: stri
     }
   }
 
-  const saveTheme = async () => {
-    if (!theme) return
+  const saveTheme = async (overrideTheme?: any) => {
+    const payload = overrideTheme || theme
+    if (!payload) return
     setSaving(true)
     try {
-      const saved = await adminApi.updateCmsTheme(theme)
-      setTheme(saved)
-      notify('Theme & UI/UX tokens saved and applied!')
+      const saved = await adminApi.updateCmsTheme(payload)
+      const merged = mergeWithDefaultTheme(saved)
+      setTheme(merged)
+      applyThemeCssVars(merged)
+      notify(overrideTheme ? 'Reset to MRT Default Theme & applied live!' : 'Theme & UI/UX tokens saved and applied!')
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Failed to save theme', true)
     } finally {
       setSaving(false)
     }
+  }
+
+  const applyPreset = (preset: (typeof THEME_PRESETS)[number]) => {
+    setTheme((prev: any) => ({
+      ...mergeWithDefaultTheme(prev),
+      colors: { ...preset.colors },
+      typography: { ...preset.typography },
+      layout: { ...preset.layout },
+      announcementBar: {
+        ...(prev?.announcementBar || DEFAULT_THEME.announcementBar),
+        bgColor: preset.announcementBg,
+        textColor: preset.announcementText,
+      },
+    }))
+    notify(`Loaded preset "${preset.name}" — click "Save & Apply Theme" to publish.`)
   }
 
   return (
@@ -600,14 +722,56 @@ export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: stri
 
       {tab === 'theme' && theme && (
         <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-6">
-          <div className="flex items-center justify-between border-b border-stone-100 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-4">
             <div>
               <h3 className="text-sm font-bold text-stone-800">Theme, Branding & Navigation</h3>
-              <p className="text-xs text-stone-500">Changes update the live storefront CSS variables and layout immediately.</p>
+              <p className="text-xs text-stone-500">Pick a preset, customize tokens, or reset to the original MRT Heritage Brass default at any time.</p>
             </div>
-            <button disabled={saving} onClick={() => void saveTheme()} className="px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50" style={{ background: BRASS }}>
-              {saving ? 'Saving…' : 'Save & Apply Theme'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void saveTheme(DEFAULT_THEME)}
+                className="px-4 py-2.5 text-xs font-semibold rounded-lg border border-stone-300 text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+              >
+                ↺ Reset to Default
+              </button>
+              <button disabled={saving} onClick={() => void saveTheme()} className="px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50" style={{ background: BRASS }}>
+                {saving ? 'Saving…' : 'Save & Apply Theme'}
+              </button>
+            </div>
+          </div>
+
+          {/* Theme Presets */}
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-stone-500 mb-2.5">Quick Theme Presets</h4>
+            <div className="grid sm:grid-cols-3 gap-3">
+              {THEME_PRESETS.map((p) => {
+                const isActive =
+                  theme.colors?.primaryBrass?.toLowerCase() === p.colors.primaryBrass.toLowerCase() &&
+                  theme.colors?.background?.toLowerCase() === p.colors.background.toLowerCase()
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applyPreset(p)}
+                    className={`text-left p-3.5 rounded-xl border transition-all ${
+                      isActive ? 'border-amber-700 bg-amber-50/40 ring-1 ring-amber-700/30' : 'border-stone-200 hover:border-stone-300 hover:bg-stone-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-bold text-stone-800">{p.name}</span>
+                      <div className="flex -space-x-1">
+                        {Object.values(p.colors).slice(0, 4).map((hex, idx) => (
+                          <span key={idx} className="w-4 h-4 rounded-full border border-white shadow-xs" style={{ background: hex }} />
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-stone-500">{p.description}</p>
+                  </button>
+                )
+              })}
+            </div>
           </div>
 
           <div className="grid sm:grid-cols-3 gap-4">
@@ -663,7 +827,7 @@ export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: stri
                 onChange={(e) => setTheme({ ...theme, typography: { ...theme.typography, headingFont: e.target.value } })}
                 className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm"
               >
-                <option value="'Playfair Display', Georgia, serif">Playfair Display (Serif)</option>
+                <option value="'Playfair Display', Georgia, serif">Playfair Display — Serif (Default)</option>
                 <option value="'Cormorant Garamond', Georgia, serif">Cormorant Garamond (Heritage)</option>
                 <option value="'Inter', system-ui, sans-serif">Inter (Modern Sans)</option>
               </select>
@@ -671,10 +835,11 @@ export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: stri
             <div>
               <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-500 mb-1">Body Font</label>
               <select
-                value={theme.typography?.bodyFont || "'Inter', system-ui, sans-serif"}
+                value={theme.typography?.bodyFont || "'Outfit', system-ui, sans-serif"}
                 onChange={(e) => setTheme({ ...theme, typography: { ...theme.typography, bodyFont: e.target.value } })}
                 className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm"
               >
+                <option value="'Outfit', system-ui, sans-serif">Outfit — Heritage Sans (Default)</option>
                 <option value="'Inter', system-ui, sans-serif">Inter (Clean Sans)</option>
                 <option value="'Plus Jakarta Sans', system-ui, sans-serif">Plus Jakarta Sans</option>
                 <option value="Georgia, serif">Georgia (Classic)</option>
@@ -689,7 +854,7 @@ export default function CmsEditor({ initialSlug = 'home' }: { initialSlug?: stri
               >
                 <option value="4px">Sharp (4px)</option>
                 <option value="8px">Subtle (8px)</option>
-                <option value="12px">Rounded (12px)</option>
+                <option value="12px">Rounded — 12px (Default)</option>
                 <option value="20px">Soft Pill (20px)</option>
               </select>
             </div>
