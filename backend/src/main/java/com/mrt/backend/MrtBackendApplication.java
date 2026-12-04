@@ -543,7 +543,13 @@ class MrtController {
     @GetMapping("/categories")
     Map<String, Object> cats() {
         Query q = Query.query(Criteria.where("active").is(true)).with(Sort.by(Sort.Order.asc("name")));
-        return ok(toCleanList(mongo.find(q, Document.class, "categories")));
+        List<Map<String, Object>> out = mongo.find(q, Document.class, "categories").stream().map(c -> {
+            Map<String, Object> m = toCleanMap(c);
+            long count = mongo.count(Query.query(Criteria.where("category_id").is(c.get("id")).and("status").is("ACTIVE")), "products");
+            m.put("product_count", count);
+            return m;
+        }).toList();
+        return ok(out);
     }
 
     @GetMapping("/categories/{id}")

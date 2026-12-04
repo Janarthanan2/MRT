@@ -902,39 +902,43 @@ export default function App() {
       </section>
 
       {/* Categories */}
-      <section className="py-20 max-w-7xl mx-auto px-6">
-        <SectionHeader
-          title="Explore Collections"
-          subtitle="Discover our curated range of authentic brass products, each handcrafted to preserve India's rich metalware tradition."
-        />
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {categories.map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => {
-                setFilterCat(cat.id)
-                navTo("shop")
-              }}
-              className="category-card relative rounded overflow-hidden aspect-[3/4] text-left group"
-            >
-              <img
-                src={cat.img}
-                alt={cat.name}
-                className="absolute inset-0 w-full h-full object-cover"
-              />
-              <div className="cat-overlay absolute inset-0 bg-charcoal/55 transition-colors duration-300" />
-              <div className="absolute inset-0 flex flex-col justify-end p-4">
-                <p className="text-cream font-display text-sm leading-snug">
-                  {cat.name}
-                </p>
-                <p className="text-brass-pale text-[10px] mt-1">
-                  {cat.count} items
-                </p>
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
+      {categories.length > 0 && (
+        <section className="py-20 max-w-7xl mx-auto px-6">
+          <SectionHeader
+            title="Explore Collections"
+            subtitle="Discover our curated range of authentic brass products, each handcrafted to preserve India's rich metalware tradition."
+          />
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {categories.map((cat) => (
+              <button
+                key={cat.id}
+                onClick={() => {
+                  setFilterCat(cat.name)
+                  navTo("shop")
+                }}
+                className="category-card relative rounded overflow-hidden aspect-[3/4] text-left group bg-gradient-to-br from-charcoal via-brown to-brass-dark border border-brass-light/30"
+              >
+                {cat.img && (
+                  <img
+                    src={cat.img}
+                    alt={cat.name}
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                )}
+                <div className="cat-overlay absolute inset-0 bg-charcoal/45 transition-colors duration-300" />
+                <div className="absolute inset-0 flex flex-col justify-end p-4">
+                  <p className="text-cream font-display text-sm leading-snug">
+                    {cat.name}
+                  </p>
+                  <p className="text-brass-pale text-[10px] mt-1">
+                    {cat.count} {cat.count === 1 ? "item" : "items"}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Featured Products */}
       <section className="py-16 indian-pattern-bg">

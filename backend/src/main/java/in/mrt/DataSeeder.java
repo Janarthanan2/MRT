@@ -20,28 +20,6 @@ public class DataSeeder {
     @Bean
     CommandLineRunner seed(MongoTemplate mongo) {
         return args -> {
-            if (mongo.count(new Query(), "categories") == 0) {
-                String[] cats = {
-                        "Brass Pooja Items",
-                        "Brass Lamps & Diyas",
-                        "Brass Statues & Idols",
-                        "Brass Home Décor",
-                        "Brass Vessels & Traditional Items",
-                        "Brass Gifts",
-                        "Indian Antiques",
-                        "Antique-Style Collectibles"
-                };
-                for (String name : cats) {
-                    long id = nextSeq(mongo, "categories");
-                    Document doc = new Document("_id", id)
-                            .append("id", id)
-                            .append("name", name)
-                            .append("active", true)
-                            .append("status", "ACTIVE");
-                    mongo.save(doc, "categories");
-                }
-            }
-
             if (mongo.count(new Query(), "store_config") == 0) {
                 Document cfg = new Document("_id", "default")
                         .append("storeName", "MRT Metal Mart")
