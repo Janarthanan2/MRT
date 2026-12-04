@@ -1,0 +1,21 @@
+{
+  "modelVersion": "hsn-cat-prod-tfidf-logreg-v2",
+  "confidenceThreshold": 0.80,
+  "topKDefault": 3,
+  "models": {
+    "hsnModel": "baseline_model.pkl",
+    "vectorizer": "vectorizer.pkl",
+    "hsnLabelMap": "label_map.pkl",
+    "categoryModel": "category_model.pkl",
+    "categoryLabelMap": "category_label_map.pkl",
+    "productModel": "product_model.pkl",
+    "productLabelMap": "product_label_map.pkl"
+  },
+  "sampleQueries": [
+    "Kerala Temple Brass Nilavilakku 18 inch",
+    "Dancing Ganesha Brass Idol",
+    "Championship Football Gold Trophy",
+    "Die-Struck Brass Sports Medal",
+    "Brass Urli Bowl Floral Rim"
+  ]
+}

@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect } from "react"
 import Admin from "./Admin"
-import { authApi, productApi, categoryApi, cartApi, wishlistApi, customOrderApi, orderApi, userApi, paymentApi } from "./api/api"
+import { authApi, productApi, categoryApi, cartApi, wishlistApi, customOrderApi, orderApi, userApi, paymentApi, storeApi, cmsApi } from "./api/api"
+import CmsSectionRenderer from "./CmsSectionRenderer"
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -29,7 +30,7 @@ interface CartItem {
   product: Product
   qty: number
 }
-type Page = "home" | "shop" | "product" | "cart" | "wishlist" | "custom" | "profile" | "orders"
+type Page = "home" | "shop" | "product" | "cart" | "wishlist" | "custom" | "profile" | "orders" | "about" | "faq" | "journal" | "contact"
 
 // ─── Data ─────────────────────────────────────────────────────────────────────
 
@@ -195,8 +196,13 @@ export default function App() {
     setTimeout(() => setToast(null), 3000)
   }, [])
 
+  const [paymentMethods, setPaymentMethods] = useState<string[]>([])
+  const [cmsTheme, setCmsTheme] = useState<any>(null)
+  const [cmsPages, setCmsPages] = useState<Record<string, any>>({})
+
   useEffect(() => {
     let cancelled = false
+    const isDraft = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("preview") === "draft"
     Promise.all([productApi.list(), categoryApi.list()])
       .then(([productRows, categoryRows]) => {
         if (cancelled) return
@@ -204,6 +210,38 @@ export default function App() {
         setCategories(categoryRows.map(normalizeApiCategory))
       })
       .catch((e) => { if (!cancelled) showToast(e instanceof Error ? e.message : "Could not load store data") })
+
+    storeApi.config()
+      .then((cfg) => {
+        if (!cancelled && Array.isArray(cfg?.paymentMethods)) {
+          setPaymentMethods(cfg.paymentMethods)
+        }
+      })
+      .catch(() => {})
+
+    cmsApi.theme()
+      .then((theme) => {
+        if (cancelled || !theme) return
+        setCmsTheme(theme)
+        const root = document.documentElement.style
+        if (theme.colors?.primaryBrass) root.setProperty("--color-brass", theme.colors.primaryBrass)
+        if (theme.colors?.accentGold) root.setProperty("--color-brass-light", theme.colors.accentGold)
+        if (theme.colors?.background) root.setProperty("--color-ivory", theme.colors.background)
+        if (theme.colors?.surface) root.setProperty("--color-cream", theme.colors.surface)
+        if (theme.colors?.textPrimary) root.setProperty("--color-charcoal", theme.colors.textPrimary)
+        if (theme.typography?.headingFont) root.setProperty("--font-family-display", theme.typography.headingFont)
+        if (theme.typography?.bodyFont) root.setProperty("--font-family-body", theme.typography.bodyFont)
+      })
+      .catch(() => {})
+
+    Promise.all(["home", "about", "faq", "journal", "contact"].map((slug) =>
+      cmsApi.page(slug, isDraft).then((p) => [slug, p] as const).catch(() => [slug, null] as const)
+    )).then((entries) => {
+      if (cancelled) return
+      const map: Record<string, any> = {}
+      entries.forEach(([slug, p]) => { if (p) map[slug] = p })
+      setCmsPages(map)
+    })
 
     authApi.me().then(async (me) => {
       if (cancelled) return
@@ -299,21 +337,35 @@ export default function App() {
   const Header = (
     <header className="sticky top-0 z-50 bg-cream/95 backdrop-blur-sm border-b border-sand/80">
       {/* Announcement bar */}
-      <div className="bg-brass text-cream text-center text-[11px] tracking-wider py-2 px-4">
-        Free shipping on orders above ₹2,000 &nbsp;|&nbsp; Use code{" "}
-        <strong>FIRSTBUY</strong> for 15% off your first order
-      </div>
+      {(cmsTheme?.announcementBar?.enabled ?? true) && (
+        <div
+          className="bg-brass text-cream text-center text-[11px] tracking-wider py-2 px-4"
+          style={cmsTheme?.announcementBar ? { background: cmsTheme.announcementBar.bgColor, color: cmsTheme.announcementBar.textColor } : undefined}
+        >
+          {cmsTheme?.announcementBar?.text || (
+            <>
+              Free shipping on orders above ₹2,000 &nbsp;|&nbsp; Use code{" "}
+              <strong>FIRSTBUY</strong> for 15% off your first order
+            </>
+          )}
+        </div>
+      )}
       <div className="max-w-7xl mx-auto px-4 py-3 flex items-center gap-4">
         {/* Logo */}
         <button
           onClick={() => navTo("home")}
-          className="flex-shrink-0 text-left"
+          className="flex-shrink-0 text-left flex items-center gap-2.5"
         >
-          <div className="font-display text-xl font-semibold text-charcoal leading-none tracking-tight">
-            MRT <span className="text-brass">Metal Mart</span>
-          </div>
-          <div className="text-[9px] tracking-[0.25em] text-brown-light uppercase">
-            Crafted in Pure Brass
+          {cmsTheme?.logoUrl && (
+            <img src={cmsTheme.logoUrl} alt={cmsTheme.storeName || "MRT"} className="h-8 w-8 object-contain rounded" />
+          )}
+          <div>
+            <div className="font-display text-xl font-semibold text-charcoal leading-none tracking-tight">
+              {cmsTheme?.storeName || <>MRT <span className="text-brass">Metal Mart</span></>}
+            </div>
+            <div className="text-[9px] tracking-[0.25em] text-brown-light uppercase">
+              {cmsTheme?.tagline || "Crafted in Pure Brass"}
+            </div>
           </div>
         </button>
 
@@ -2104,7 +2156,7 @@ export default function App() {
             </button>
           </p>
           <div className="flex items-center gap-2">
-            {["Visa", "Mastercard", "UPI", "Paytm", "NetBanking"].map((p) => (
+            {paymentMethods.map((p) => (
               <span
                 key={p}
                 className="text-[9px] text-sand/35 border border-sand/15 rounded px-1.5 py-0.5"
@@ -2123,7 +2175,27 @@ export default function App() {
   const renderPage = () => {
     switch (page) {
       case "home":
-        return HomePage
+        return (
+          <>
+            {HomePage}
+            {cmsPages.home?.sections && (
+              <CmsSectionRenderer
+                sections={cmsPages.home.sections}
+                onNavigate={(t) => navTo(t as Page)}
+              />
+            )}
+          </>
+        )
+      case "about":
+      case "faq":
+      case "journal":
+      case "contact":
+        return (
+          <CmsSectionRenderer
+            sections={cmsPages[page]?.sections || []}
+            onNavigate={(t) => navTo(t as Page)}
+          />
+        )
       case "shop":
         return ShopPage
       case "product":

@@ -1,11 +1,11 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || "http://localhost:8080/api").replace(/\/$/, "")
+const API_BASE = (import.meta.env.VITE_GATEWAY_URL || import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "")
 
 type ApiEnvelope<T> = { success?: boolean; data?: T; message?: string }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = localStorage.getItem("mrt_access_token")
   const headers = new Headers(options.headers)
-  if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json")
+  if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json")
   if (token) headers.set("Authorization", `Bearer ${token}`)
 
   const response = await fetch(`${API_BASE}${path}`, { ...options, headers })
@@ -216,5 +216,33 @@ export const adminApi = {
   activityLog: () => get<any[]>("/admin/activity-log"),
 
   mlHealth: () => get<any>("/admin/ml/health"),
+  mlMetadata: () => get<any>("/admin/ml/metadata"),
   classifyProduct: (itemName: string, topK = 3) => post<any>("/admin/ml/classify", { itemName, topK }),
+  uploadImage: (file: File) => {
+    const fd = new FormData()
+    fd.append("file", file)
+    return request<{ id: string; url: string; filename: string; contentType: string; size: number }>("/admin/uploads", {
+      method: "POST",
+      body: fd,
+    })
+  },
+  deleteMedia: (id: string) => del<any>(`/admin/media/${id}`),
+
+  cmsTheme: () => get<any>("/admin/cms/theme"),
+  updateCmsTheme: (payload: unknown) => put<any>("/admin/cms/theme", payload),
+  cmsPages: () => get<any[]>("/admin/cms/pages"),
+  cmsPage: (slug: string) => get<any>(`/admin/cms/pages/${slug}`),
+  saveCmsPage: (slug: string, payload: unknown) => put<any>(`/admin/cms/pages/${slug}`, payload),
+  publishCmsPage: (slug: string) => post<any>(`/admin/cms/pages/${slug}/publish`),
+  cmsRevisions: (slug: string) => get<any[]>(`/admin/cms/pages/${slug}/revisions`),
+  rollbackCmsPage: (slug: string, revisionId: string | number) => post<any>(`/admin/cms/pages/${slug}/rollback/${revisionId}`),
+}
+
+export const cmsApi = {
+  theme: () => get<any>("/cms/theme"),
+  page: (slug: string, previewDraft = false) => get<any>(`/cms/pages/${slug}${previewDraft ? "?preview=draft" : ""}`),
+}
+
+export const storeApi = {
+  config: () => get<any>("/store/config"),
 }

@@ -1,0 +1,16 @@
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration
+      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration
+      - de.flapdoodle.embed.mongo.spring3x.EmbeddedMongoAutoConfiguration
+  data:
+    mongodb:
+      uri: ${MONGODB_URI}
+
+mrt:
+  jwt:
+    secret: ${JWT_SECRET}
+  admin-email: ${ADMIN_EMAIL}
+  admin-password: ${ADMIN_PASSWORD}

@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo, useEffect } from 'react'
 import { adminApi, authApi } from './api/api'
+import CmsEditor from './CmsEditor'
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend
@@ -8,7 +9,7 @@ import {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type AdminPage =
-  | 'dashboard' | 'products' | 'categories' | 'inventory' | 'ai-classifier'
+  | 'dashboard' | 'products' | 'categories' | 'inventory' | 'ai-classifier' | 'cms-editor'
   | 'orders' | 'customers' | 'custom-orders' | 'quotations'
   | 'reviews' | 'offers' | 'notifications' | 'analytics'
   | 'admin-users' | 'settings' | 'activity-log'
@@ -17,6 +18,7 @@ interface Product {
   id: number; name: string; category: string; price: number; stock: number
   status: 'Active' | 'Inactive' | 'Draft'; material: string; weight: string
   dimensions: string; sku: string; antique: boolean; customizable: boolean
+  image_url?: string
 }
 
 interface Order {
@@ -160,6 +162,7 @@ const NAV = [
   { id: 'categories', label: 'Categories', icon: '⊟' },
   { id: 'inventory', label: 'Inventory', icon: '◫' },
   { id: 'ai-classifier', label: 'AI Classifier', icon: '✦' },
+  { id: 'cms-editor', label: 'Pages & UI/UX', icon: '✎' },
   { id: 'orders', label: 'Orders', icon: '◷' },
   { id: 'customers', label: 'Customers', icon: '◎' },
   { id: 'custom-orders', label: 'Custom & Bulk', icon: '◈' },
@@ -201,8 +204,10 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   const [productForm, setProductForm] = useState({
     name: '', category: 'Brass Statues & Idols', price: '', stock: '', material: 'Pure Brass',
     dimensions: '', weight: '', sku: '', status: 'Active' as 'Active' | 'Inactive' | 'Draft',
-    antique: false, customizable: false, description: '',
+    antique: false, customizable: false, description: '', imageUrl: '',
   })
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const [uploadError, setUploadError] = useState('')
 
   // Orders state
   const [orders, setOrders] = useState<Order[]>([])
@@ -235,32 +240,44 @@ export default function Admin({ onBack }: { onBack: () => void }) {
   const [mlLoading, setMlLoading] = useState(false)
   const [mlResult, setMlResult] = useState<any>(null)
   const [mlError, setMlError] = useState('')
+  const [mlSampleQueries, setMlSampleQueries] = useState<string[]>([])
   const [modalMlLoading, setModalMlLoading] = useState(false)
   const [modalMlResult, setModalMlResult] = useState<any>(null)
   const [modalMlError, setModalMlError] = useState('')
 
   const mapMajorCategoryToStore = (majorCategory: string) => {
     const lower = (majorCategory || '').toLowerCase()
-    const options = [
-      'Brass Statues & Idols',
-      'Brass Lamps & Diyas',
-      'Brass Pooja Items',
-      'Brass Home Décor',
-      'Brass Vessels & Traditional Items',
-      'Brass Gifts',
-      'Indian Antiques',
-      'Antique-Style Collectibles',
-    ]
+    const options = categories.map(c => c.name).filter(Boolean)
+    if (!options.length) return majorCategory
     const exact = options.find(c => c.toLowerCase() === lower)
     if (exact) return exact
-    if (lower.includes('idol') || lower.includes('statue')) return 'Brass Statues & Idols'
-    if (lower.includes('lamp') || lower.includes('diya') || lower.includes('vilakku')) return 'Brass Lamps & Diyas'
-    if (lower.includes('pooja') || lower.includes('puja') || lower.includes('bell')) return 'Brass Pooja Items'
-    if (lower.includes('urli') || lower.includes('decor') || lower.includes('décor')) return 'Brass Home Décor'
-    if (lower.includes('vessel') || lower.includes('kalash') || lower.includes('utensil')) return 'Brass Vessels & Traditional Items'
-    if (lower.includes('gift')) return 'Brass Gifts'
-    if (lower.includes('antique')) return 'Indian Antiques'
+    const byKeyword = (keywords: string[]) => options.find(c => keywords.some(k => c.toLowerCase().includes(k)))
+    if (lower.includes('idol') || lower.includes('statue')) return byKeyword(['idol', 'statue']) ?? options[0]
+    if (lower.includes('lamp') || lower.includes('diya') || lower.includes('vilakku')) return byKeyword(['lamp', 'diya']) ?? options[0]
+    if (lower.includes('pooja') || lower.includes('puja') || lower.includes('bell')) return byKeyword(['pooja', 'puja']) ?? options[0]
+    if (lower.includes('urli') || lower.includes('decor') || lower.includes('décor')) return byKeyword(['decor', 'décor']) ?? options[0]
+    if (lower.includes('vessel') || lower.includes('kalash') || lower.includes('utensil')) return byKeyword(['vessel', 'traditional']) ?? options[0]
+    if (lower.includes('gift')) return byKeyword(['gift']) ?? options[0]
+    if (lower.includes('antique')) return byKeyword(['antique']) ?? options[0]
     return options[0]
+  }
+
+  const handleImageUpload = async (file: File | undefined, target: 'product' | 'category') => {
+    if (!file) return
+    setUploadingImage(true)
+    setUploadError('')
+    try {
+      const uploaded = await adminApi.uploadImage(file)
+      if (target === 'product') {
+        setProductForm(prev => ({ ...prev, imageUrl: uploaded.url }))
+      } else {
+        setCategoryForm(prev => ({ ...prev, imageUrl: uploaded.url }))
+      }
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : 'Failed to upload image.')
+    } finally {
+      setUploadingImage(false)
+    }
   }
 
   const runMlClassify = async (itemName: string, target: 'page' | 'modal') => {
@@ -393,7 +410,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
 
   const openEditProduct = (p: Product) => {
     setEditProduct(p)
-    setProductForm({ name: p.name, category: p.category, price: String(p.price), stock: String(p.stock), material: p.material, dimensions: p.dimensions, weight: p.weight, sku: p.sku, status: p.status, antique: p.antique, customizable: p.customizable, description: '' })
+    setProductForm({ name: p.name, category: p.category, price: String(p.price), stock: String(p.stock), material: p.material, dimensions: p.dimensions, weight: p.weight, sku: p.sku, status: p.status, antique: p.antique, customizable: p.customizable, description: '', imageUrl: p.image_url || '' })
     setShowProductForm(true)
   }
 
@@ -410,6 +427,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
         dimensions: productForm.dimensions,
         sku: productForm.sku.trim(),
         description: productForm.description,
+        imageUrl: productForm.imageUrl.trim() || undefined,
         featured: false,
       }
 
@@ -485,6 +503,9 @@ export default function Admin({ onBack }: { onBack: () => void }) {
     }
 
     load(adminApi.dashboard, setDashboardSummary)
+    load(adminApi.mlMetadata, (meta: any) => {
+      if (Array.isArray(meta?.sampleQueries)) setMlSampleQueries(meta.sampleQueries)
+    })
     load(adminApi.categories, (rows: any[]) => setCategories(rows.map((c: any) => ({ id: Number(c.id), name: c.name || '', image_url: c.image_url || '', description: c.description || '', active: c.active !== false, status: c.status || '', product_count: Number(c.product_count || 0) }))))
     load(adminApi.products, (rows: any[]) => setProducts((Array.isArray(rows) ? rows : []).map((p: any) => ({
       id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
@@ -606,7 +627,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
                     <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-500 mb-1.5">Admin Email</label>
                     <input
                       type="email"
-                      placeholder="admin@mrtmetalmart.in"
+                      placeholder="Enter admin email"
                       value={loginForm.email}
                       onChange={e => setLoginForm(f => ({ ...f, email: e.target.value }))}
                       className="w-full border border-stone-200 rounded-lg px-4 py-3 text-sm outline-none focus:border-amber-600 transition-colors"
@@ -641,10 +662,6 @@ export default function Admin({ onBack }: { onBack: () => void }) {
                   <button onClick={handleLogin} className="w-full py-3.5 text-sm font-semibold text-white rounded-lg transition-opacity hover:opacity-90" style={{ background: `linear-gradient(135deg, ${BRASS}, ${GOLD})` }}>
                     Secure Login →
                   </button>
-
-                  <p className="text-[10px] text-stone-400 text-center mt-2">
-                    Hint: admin@mrtmetalmart.in / admin123
-                  </p>
                 </div>
               )}
             </div>
@@ -811,7 +828,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
 
   const ProductsPage = () => (
     <div>
-      <SectionHeader title="Product Management" action="Add Product" onAction={() => { setEditProduct(null); setProductForm({ name:'',category:'Brass Statues & Idols',price:'',stock:'',material:'Pure Brass',dimensions:'',weight:'',sku:'',status:'Active',antique:false,customizable:false,description:'' }); setShowProductForm(true) }} />
+      <SectionHeader title="Product Management" action="Add Product" onAction={() => { setEditProduct(null); setProductForm({ name:'',category: categories[0]?.name || 'Brass Statues & Idols',price:'',stock:'',material:'Pure Brass',dimensions:'',weight:'',sku:'',status:'Active',antique:false,customizable:false,description:'',imageUrl:'' }); setUploadError(''); setShowProductForm(true) }} />
 
       <div className="flex items-center gap-3 mb-4">
         <input type="text" placeholder="Search products or SKU…" value={productSearch} onChange={e => setProductSearch(e.target.value)} className="border border-stone-200 rounded-lg px-4 py-2 text-sm outline-none focus:border-amber-600 flex-1 max-w-xs" />
@@ -948,11 +965,33 @@ export default function Admin({ onBack }: { onBack: () => void }) {
                 </label>
               </div>
               <div>
-                <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-500 mb-1.5">Product Images</label>
-                <div className="border-2 border-dashed border-stone-200 rounded-lg p-6 text-center">
-                  <p className="text-stone-400 text-xs">Drag & drop images or click to upload</p>
-                  <p className="text-[10px] text-stone-300 mt-1">PNG, JPG up to 5MB · Min. 800×800px</p>
-                  <button className="mt-3 text-xs font-medium px-4 py-2 rounded-lg" style={{ color: BRASS, border: `1px solid ${BRASS}` }}>Browse Files</button>
+                <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-500 mb-1.5">Product Image</label>
+                <div
+                  onDragOver={e => e.preventDefault()}
+                  onDrop={e => {
+                    e.preventDefault()
+                    void handleImageUpload(e.dataTransfer.files?.[0], 'product')
+                  }}
+                  className="border-2 border-dashed border-stone-200 rounded-lg p-6 text-center"
+                >
+                  {productForm.imageUrl && (
+                    <div className="mb-3 flex flex-col items-center gap-2">
+                      <img src={productForm.imageUrl} alt="Product preview" className="w-24 h-24 object-cover rounded-lg border border-stone-200" />
+                      <button type="button" onClick={() => setProductForm(f => ({ ...f, imageUrl: '' }))} className="text-[11px] text-red-600 hover:underline">Remove image</button>
+                    </div>
+                  )}
+                  <p className="text-stone-400 text-xs">{uploadingImage ? 'Uploading image…' : 'Drag & drop an image or click to upload'}</p>
+                  <p className="text-[10px] text-stone-300 mt-1">PNG, JPG, WebP up to 10MB</p>
+                  <label className="inline-block mt-3 text-xs font-medium px-4 py-2 rounded-lg cursor-pointer" style={{ color: BRASS, border: `1px solid ${BRASS}` }}>
+                    Browse Files
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={e => void handleImageUpload(e.target.files?.[0], 'product')}
+                    />
+                  </label>
+                  {uploadError && <p className="text-xs text-red-600 mt-2">{uploadError}</p>}
                 </div>
               </div>
             </div>
@@ -1130,7 +1169,13 @@ export default function Admin({ onBack }: { onBack: () => void }) {
             <h3 className="font-bold text-stone-800 mb-5">{editCategory ? 'Edit Category' : 'Add Category'}</h3>
             <div className="space-y-4">
               <input value={categoryForm.name} onChange={e => setCategoryForm(x => ({ ...x, name: e.target.value }))} placeholder="Category name" className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600" />
-              <input value={categoryForm.imageUrl} onChange={e => setCategoryForm(x => ({ ...x, imageUrl: e.target.value }))} placeholder="Image URL" className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600" />
+              <div className="flex gap-2">
+                <input value={categoryForm.imageUrl} onChange={e => setCategoryForm(x => ({ ...x, imageUrl: e.target.value }))} placeholder="Image URL or upload" className="flex-1 border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600" />
+                <label className="px-3 py-2.5 text-xs font-medium rounded-lg cursor-pointer shrink-0 border border-stone-200 hover:bg-stone-50 text-stone-700">
+                  {uploadingImage ? 'Uploading…' : 'Upload'}
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => void handleImageUpload(e.target.files?.[0], 'category')} />
+                </label>
+              </div>
               <textarea rows={3} value={categoryForm.description} onChange={e => setCategoryForm(x => ({ ...x, description: e.target.value }))} placeholder="Description" className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600 resize-none" />
               <label className="flex items-center gap-2 text-xs text-stone-600"><input type="checkbox" checked={categoryForm.active} onChange={e => setCategoryForm(x => ({ ...x, active: e.target.checked }))} /> Active</label>
               <div className="flex gap-3 pt-2">
@@ -1885,13 +1930,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
           </button>
         </div>
         <div className="flex flex-wrap gap-2">
-          {[
-            'Kerala Temple Brass Nilavilakku 18 inch',
-            'Dancing Ganesha Brass Idol',
-            'Championship Football Gold Trophy',
-            'Die-Struck Brass Sports Medal',
-            'Brass Urli Bowl Floral Rim',
-          ].map(sample => (
+          {mlSampleQueries.map(sample => (
             <button
               key={sample}
               type="button"
@@ -1955,6 +1994,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
       case 'categories':    return CategoriesPage()
       case 'inventory':     return InventoryPage()
       case 'ai-classifier': return AiClassifierPage()
+      case 'cms-editor':    return <CmsEditor />
       case 'orders':        return OrdersPage()
       case 'customers':     return CustomersPage()
       case 'custom-orders': return CustomOrdersPage()
@@ -2013,6 +2053,7 @@ export default function Admin({ onBack }: { onBack: () => void }) {
           {navItem('categories', 'Categories', '⊟')}
           {navItem('inventory', 'Inventory', '◫')}
           {navItem('ai-classifier', 'AI Classifier', '✦')}
+          {navItem('cms-editor', 'Pages & UI/UX', '✎')}
 
           {sidebarOpen && <div className="text-[8px] text-stone-600 uppercase tracking-widest px-4 pt-3 pb-1">Commerce</div>}
           {navItem('orders', 'Orders', '◷')}

@@ -1,0 +1,24 @@
+server:
+  port: ${GATEWAY_PORT:8080}
+
+spring:
+  application:
+    name: mrt-api-gateway
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 25MB
+
+mrt:
+  jwt:
+    secret: ${JWT_SECRET:mrt-metal-mart-dev-jwt-secret-key-min-32-chars}
+  gateway:
+    cors-origins: ${GATEWAY_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://localhost:8443}
+    backend-url: ${BACKEND_SERVICE_URL:http://127.0.0.1:8081}
+    ml-url: ${ML_SERVICE_URL:http://127.0.0.1:8000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

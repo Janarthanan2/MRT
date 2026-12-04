@@ -10,6 +10,7 @@ Exposes a small HTTP API consumed by the MRT frontend/backend.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -26,26 +27,30 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parent
 MODEL_DIR = ROOT / "models"
+CONFIG_PATH = Path(os.getenv("MRT_ML_CONFIG_PATH", ROOT / "ml_config.json"))
+_CFG: dict[str, Any] = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {}
+_MODELS_CFG: dict[str, str] = _CFG.get("models", {})
 
 # Legacy HSN-only paths (backward compatible)
-MODEL_PATH = Path(os.getenv("MRT_ML_MODEL_PATH", MODEL_DIR / "baseline_model.pkl"))
+MODEL_PATH = Path(os.getenv("MRT_ML_MODEL_PATH", MODEL_DIR / _MODELS_CFG.get("hsnModel", "baseline_model.pkl")))
 VECTORIZER_PATH = Path(
-    os.getenv("MRT_ML_VECTORIZER_PATH", MODEL_DIR / "vectorizer.pkl")
+    os.getenv("MRT_ML_VECTORIZER_PATH", MODEL_DIR / _MODELS_CFG.get("vectorizer", "vectorizer.pkl"))
 )
 LABEL_MAP_PATH = Path(
-    os.getenv("MRT_ML_LABEL_MAP_PATH", MODEL_DIR / "label_map.pkl")
+    os.getenv("MRT_ML_LABEL_MAP_PATH", MODEL_DIR / _MODELS_CFG.get("hsnLabelMap", "label_map.pkl"))
 )
 
 # New multi-target paths
-CATEGORY_MODEL_PATH = MODEL_DIR / "category_model.pkl"
-CATEGORY_LABEL_MAP_PATH = MODEL_DIR / "category_label_map.pkl"
-PRODUCT_MODEL_PATH = MODEL_DIR / "product_model.pkl"
-PRODUCT_LABEL_MAP_PATH = MODEL_DIR / "product_label_map.pkl"
+CATEGORY_MODEL_PATH = MODEL_DIR / _MODELS_CFG.get("categoryModel", "category_model.pkl")
+CATEGORY_LABEL_MAP_PATH = MODEL_DIR / _MODELS_CFG.get("categoryLabelMap", "category_label_map.pkl")
+PRODUCT_MODEL_PATH = MODEL_DIR / _MODELS_CFG.get("productModel", "product_model.pkl")
+PRODUCT_LABEL_MAP_PATH = MODEL_DIR / _MODELS_CFG.get("productLabelMap", "product_label_map.pkl")
 
-CONFIDENCE_THRESHOLD = float(os.getenv("MRT_ML_CONFIDENCE_THRESHOLD", "0.80"))
-TOP_K_DEFAULT = int(os.getenv("MRT_ML_TOP_K", "3"))
+CONFIDENCE_THRESHOLD = float(os.getenv("MRT_ML_CONFIDENCE_THRESHOLD", str(_CFG.get("confidenceThreshold", 0.80))))
+TOP_K_DEFAULT = int(os.getenv("MRT_ML_TOP_K", str(_CFG.get("topKDefault", 3))))
 
-MODEL_VERSION = "hsn-cat-prod-tfidf-logreg-v2"
+MODEL_VERSION = str(_CFG.get("modelVersion", "hsn-cat-prod-tfidf-logreg-v2"))
+SAMPLE_QUERIES: list[str] = list(_CFG.get("sampleQueries", []))
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +258,16 @@ def health() -> dict[str, Any]:
         "categoryModelLoaded": category_model is not None,
         "productModelLoaded": product_model is not None,
         "modelVersion": MODEL_VERSION,
+    }
+
+
+@app.get("/metadata")
+def metadata() -> dict[str, Any]:
+    return {
+        "modelVersion": MODEL_VERSION,
+        "confidenceThreshold": CONFIDENCE_THRESHOLD,
+        "topKDefault": TOP_K_DEFAULT,
+        "sampleQueries": SAMPLE_QUERIES,
     }
 
 
