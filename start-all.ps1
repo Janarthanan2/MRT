@@ -19,10 +19,10 @@ if (-not $env:JAVA_HOME -or -not (Test-Path "$env:JAVA_HOME\bin\javac.exe") -or 
 Write-Host "Using JAVA_HOME=$env:JAVA_HOME" -ForegroundColor Cyan
 
 # Use Atlas profile automatically if MONGODB_URI is set
-$profileArg = if ($env:MONGODB_URI) { '"-Dspring-boot.run.profiles=atlas"' } else { "" }
+$atlasCmd = if ($env:MONGODB_URI) { "`$env:SPRING_PROFILES_ACTIVE='atlas';" } else { "" }
 
 # Start Core Backend (:8081 + auto-starts ML v2 on :8000) and API Gateway (:8080) simultaneously
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$root\backend'; `$env:JAVA_HOME='$env:JAVA_HOME'; .\mvnw.cmd spring-boot:run $profileArg"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$root\backend'; `$env:JAVA_HOME='$env:JAVA_HOME'; $atlasCmd .\mvnw.cmd spring-boot:run"
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$root\gateway'; `$env:JAVA_HOME='$env:JAVA_HOME'; .\mvnw.cmd spring-boot:run"
 
 if (-not $NoFrontend) {
