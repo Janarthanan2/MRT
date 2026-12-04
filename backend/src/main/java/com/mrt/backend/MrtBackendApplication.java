@@ -18,6 +18,10 @@ import org.bson.types.ObjectId;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.cloud.gateway.server.mvc.filter.BeforeFilterFunctions;
+import org.springframework.cloud.gateway.server.mvc.handler.GatewayRouterFunctions;
+import org.springframework.cloud.gateway.server.mvc.handler.HandlerFunctions;
+import org.springframework.cloud.gateway.server.mvc.predicate.GatewayRequestPredicates;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -36,6 +40,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -43,10 +48,16 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.CorsFilter;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import org.springframework.web.servlet.function.RouterFunction;
+import org.springframework.web.servlet.function.ServerResponse;
 
 import javax.crypto.SecretKey;
 import java.io.BufferedReader;
@@ -54,6 +65,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -62,7 +75,98 @@ import java.util.concurrent.TimeUnit;
 @Import(in.mrt.DataSeeder.class)
 public class MrtBackendApplication {
     public static void main(String[] args) {
-        SpringApplication.run(MrtBackendApplication.class, args);
+        String mongoUri = resolveMongoUri();
+        if (mongoUri == null || mongoUri.isBlank()) {
+            throw new IllegalStateException(
+                    "MONGODB_URI is required! Set $env:MONGODB_URI=\"mongodb+srv://...\" or add MONGODB_URI=... to .env before running the backend."
+            );
+        }
+        String normalizedUri = normalizeMongoUri(mongoUri);
+        SpringApplication app = new SpringApplication(MrtBackendApplication.class);
+        app.setDefaultProperties(Map.of(
+                "spring.data.mongodb.uri", normalizedUri,
+                "spring.data.mongodb.database", "mrt_metal_mart"
+        ));
+        app.run(args);
+    }
+
+    private static String resolveMongoUri() {
+        String envUri = System.getenv("MONGODB_URI");
+        if (envUri != null && !envUri.isBlank()) return stripQuotes(envUri);
+        String sysProp = System.getProperty("spring.data.mongodb.uri");
+        if (sysProp != null && !sysProp.isBlank()) return stripQuotes(sysProp);
+
+        for (Path p : List.of(Path.of(".env"), Path.of("..", ".env"), Path.of("backend", ".env"))) {
+            if (Files.isRegularFile(p)) {
+                try {
+                    for (String line : Files.readAllLines(p, StandardCharsets.UTF_8)) {
+                        String trimmed = line.trim();
+                        if (trimmed.startsWith("MONGODB_URI=")) {
+                            String val = stripQuotes(trimmed.substring("MONGODB_URI=".length()).trim());
+                            if (!val.isEmpty()) return val;
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String stripQuotes(String s) {
+        String out = s.trim();
+        if ((out.startsWith("\"") && out.endsWith("\"")) || (out.startsWith("'") && out.endsWith("'"))) {
+            return out.substring(1, out.length() - 1).trim();
+        }
+        return out;
+    }
+
+    static String normalizeMongoUri(String raw) {
+        String uri = stripQuotes(raw);
+        String query = "";
+        int qIdx = uri.indexOf('?');
+        if (qIdx >= 0) {
+            query = uri.substring(qIdx);
+            uri = uri.substring(0, qIdx);
+        }
+        int schemeEnd = uri.indexOf("://");
+        int slashAfterHost = schemeEnd >= 0 ? uri.indexOf('/', schemeEnd + 3) : -1;
+        if (slashAfterHost < 0) {
+            uri = uri + "/mrt_metal_mart";
+        } else if (slashAfterHost == uri.length() - 1) {
+            uri = uri + "mrt_metal_mart";
+        }
+        if (query.isEmpty() && uri.startsWith("mongodb+srv://")) {
+            query = "?retryWrites=true&w=majority";
+        }
+        return uri + query;
+    }
+
+    @Bean
+    RestClient.Builder gatewayRestClientBuilder() {
+        return RestClient.builder().requestFactory(new SimpleClientHttpRequestFactory());
+    }
+
+    @Bean
+    RouterFunction<ServerResponse> mlGatewayRoutes(
+            @Value("${mrt.ml.base-url:http://127.0.0.1:8000}") String mlUrl
+    ) {
+        return GatewayRouterFunctions.route("ml-service")
+                .route(GatewayRequestPredicates.path("/api/admin/ml/**"), HandlerFunctions.http(mlUrl.replaceAll("/+$", "")))
+                .before(BeforeFilterFunctions.stripPrefix(3))
+                .build();
+    }
+
+    @Bean
+    CorsFilter corsFilter(@Value("${mrt.cors-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://localhost:8443}") String origins) {
+        CorsConfiguration config = new CorsConfiguration();
+        config.setAllowedOrigins(Arrays.stream(origins.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList());
+        config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        config.setAllowedHeaders(List.of("*"));
+        config.setAllowCredentials(true);
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", config);
+        return new CorsFilter(source);
     }
 
     @Bean

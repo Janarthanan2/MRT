@@ -4,6 +4,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$envFile = Join-Path $root ".env"
 
 # Auto-detect JDK 17+ if JAVA_HOME is missing or older than 17
 if (-not $env:JAVA_HOME -or -not (Test-Path "$env:JAVA_HOME\bin\javac.exe") -or ($env:JAVA_HOME -notmatch "1[7-9]|2\d")) {
@@ -22,28 +23,40 @@ function Test-PortListening([int]$Port) {
   return [bool](Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 }
 
-# Require MongoDB Atlas URI (never fall back to local embedded MongoDB)
+# Load MONGODB_URI from environment or local gitignored .env
+if (-not $env:MONGODB_URI -and (Test-Path $envFile)) {
+  $match = Get-Content $envFile | Where-Object { $_ -match "^\s*MONGODB_URI\s*=" } | Select-Object -First 1
+  if ($match) {
+    $env:MONGODB_URI = ($match -replace '^\s*MONGODB_URI\s*=\s*"?(.*?)"?\s*$', '$1').Trim()
+  }
+}
+
 if (-not $env:MONGODB_URI) {
-  $env:MONGODB_URI = Read-Host "Enter MONGODB_URI (mongodb+srv://...)"
-}
-if (-not $env:MONGODB_URI) {
-  Write-Error "MONGODB_URI is required to connect to MongoDB Atlas."
-  exit 1
-}
-
-$atlasCmd = "`$env:SPRING_PROFILES_ACTIVE='atlas';"
-
-# Start Core Backend (:8081 + auto-starts ML v2 on :8000) and API Gateway (:8080) simultaneously
-if (-not (Test-PortListening 8081)) {
-  Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='MRT Core Backend (8081 + ML 8000)'; Set-Location '$root\backend'; `$env:JAVA_HOME='$env:JAVA_HOME'; $atlasCmd .\mvnw.cmd spring-boot:run"
-} else {
-  Write-Host "Core Backend already listening on :8081 (skipped)." -ForegroundColor Yellow
+  $inputUri = Read-Host "Enter MongoDB Atlas MONGODB_URI (mongodb+srv://...)"
+  if (-not $inputUri) {
+    Write-Error "MONGODB_URI is required to connect to MongoDB Atlas."
+    exit 1
+  }
+  $env:MONGODB_URI = $inputUri.Trim().Trim('"').Trim("'")
+  Set-Content -Path $envFile -Value "MONGODB_URI=`"$($env:MONGODB_URI)`"" -Encoding UTF8
+  Write-Host "Saved MONGODB_URI to local .env (gitignored) for future runs." -ForegroundColor Green
 }
 
+# Ensure database name /mrt_metal_mart is present in the URI
+if ($env:MONGODB_URI -match "^mongodb\+srv://[^/]+/?(\?.*)?$") {
+  if ($env:MONGODB_URI -match "\?") {
+    $parts = $env:MONGODB_URI -split "\?", 2
+    $env:MONGODB_URI = $parts[0].TrimEnd('/') + "/mrt_metal_mart?" + $parts[1]
+  } else {
+    $env:MONGODB_URI = $env:MONGODB_URI.TrimEnd('/') + "/mrt_metal_mart?retryWrites=true&w=majority"
+  }
+}
+
+# Start Unified Backend + API Gateway (:8080, auto-starts ML v2 on :8000) connected to MongoDB Atlas
 if (-not (Test-PortListening 8080)) {
-  Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='MRT API Gateway (8080)'; Set-Location '$root\gateway'; `$env:JAVA_HOME='$env:JAVA_HOME'; .\mvnw.cmd spring-boot:run"
+  Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='MRT Backend + API Gateway (8080 + Atlas + ML 8000)'; Set-Location '$root\backend'; `$env:JAVA_HOME='$env:JAVA_HOME'; `$env:MONGODB_URI='$env:MONGODB_URI'; .\mvnw.cmd spring-boot:run"
 } else {
-  Write-Host "API Gateway already listening on :8080 (skipped)." -ForegroundColor Yellow
+  Write-Host "Backend + API Gateway already listening on :8080 (skipped)." -ForegroundColor Yellow
 }
 
 if (-not $NoFrontend) {
@@ -54,4 +67,4 @@ if (-not $NoFrontend) {
   }
 }
 
-Write-Host "Started Core Backend (:8081 + ML :8000), API Gateway (:8080)$(if (-not $NoFrontend) { ', and Vite (:5173)' })." -ForegroundColor Green
+Write-Host "Started Unified Backend + API Gateway on :8080 (MongoDB Atlas + ML :8000)$(if (-not $NoFrontend) { ' and Vite (:5173)' })." -ForegroundColor Green
