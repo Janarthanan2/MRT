@@ -2,6 +2,7 @@ import { useState, useMemo, useCallback, useEffect } from "react"
 import Admin from "./Admin"
 import { authApi, productApi, categoryApi, cartApi, wishlistApi, customOrderApi, orderApi, userApi, paymentApi, storeApi, cmsApi } from "./api/api"
 import CmsSectionRenderer from "./CmsSectionRenderer"
+import QuickProductEditModal from "./QuickProductEditModal"
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -24,6 +25,8 @@ interface Product {
   featured?: boolean
   badge?: string
   occasion?: string
+  stock?: number
+  sku?: string
 }
 
 interface CartItem {
@@ -45,6 +48,7 @@ function normalizeApiProduct(p: any): Product {
     dimensions: p.dimensions || "", description: p.description || "", features: Array.isArray(p.features) ? p.features : [],
     inStock: Number(p.stock ?? p.stock_quantity ?? 0) > 0, featured: Boolean(p.featured),
     badge: p.badge || undefined, occasion: p.occasion || undefined,
+    stock: Number(p.stock ?? p.stock_quantity ?? 0), sku: p.sku || undefined,
   }
 }
 
@@ -111,13 +115,14 @@ function WishlistBtn({ active, onToggle }: { active: boolean; onToggle: () => vo
 }
 
 function ProductCard({
-  product, wishlist, onToggleWishlist, onAddToCart, onSelect,
+  product, wishlist, onToggleWishlist, onAddToCart, onSelect, onAdminEdit,
 }: {
   product: Product
   wishlist: number[]
   onToggleWishlist: (id: number) => void
   onAddToCart: (p: Product) => void
   onSelect: (p: Product) => void
+  onAdminEdit?: (p: Product) => void
 }) {
   const disc = product.originalPrice ? Math.round((1 - product.price / product.originalPrice) * 100) : 0
   return (
@@ -127,7 +132,19 @@ function ProductCard({
         <div className="absolute inset-0 bg-gradient-to-t from-charcoal/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
         {product.badge && <div className="absolute top-3 left-3"><Badge text={product.badge} /></div>}
         {!product.inStock && <div className="absolute inset-0 bg-charcoal/50 flex items-center justify-center"><span className="text-cream text-sm font-display italic">Out of Stock</span></div>}
-        <div className="absolute top-3 right-3"><WishlistBtn active={wishlist.includes(product.id)} onToggle={() => onToggleWishlist(product.id)} /></div>
+        <div className="absolute top-3 right-3 flex items-center gap-1.5">
+          {onAdminEdit && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onAdminEdit(product) }}
+              className="h-8 px-2.5 flex items-center gap-1 rounded-full bg-charcoal/90 text-brass-pale border border-brass-light/50 text-[10px] font-semibold uppercase tracking-wider hover:bg-brass hover:text-cream shadow-md transition-colors"
+              title="Edit product"
+            >
+              ✎ Edit
+            </button>
+          )}
+          <WishlistBtn active={wishlist.includes(product.id)} onToggle={() => onToggleWishlist(product.id)} />
+        </div>
         {product.inStock && (
           <div className="absolute bottom-3 left-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity">
             <button onClick={(e) => { e.stopPropagation(); onAddToCart(product) }} className="w-full bg-brass text-cream text-xs font-semibold tracking-wider uppercase py-2.5 rounded btn-primary">Add to Cart</button>
@@ -162,6 +179,9 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([])
   const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [account, setAccount] = useState<any>(null)
+  const isAdminUser = isLoggedIn && ["ADMIN", "SUPER_ADMIN"].includes(String(account?.role || "").toUpperCase())
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null)
+  const [creatingProduct, setCreatingProduct] = useState(false)
   const [serverOrders, setServerOrders] = useState<any[]>([])
   const [showAuth, setShowAuth] = useState(false)
   const [authTab, setAuthTab] = useState<"login" | "register">("login")
@@ -572,9 +592,20 @@ export default function App() {
                   <p className="text-xs font-display text-charcoal leading-snug line-clamp-2">
                     {item.product.name}
                   </p>
-                  <p className="text-xs text-brass font-semibold mt-1">
-                    ₹{item.product.price.toLocaleString()}
-                  </p>
+                  <div className="flex items-center justify-between mt-1">
+                    <p className="text-xs text-brass font-semibold">
+                      ₹{item.product.price.toLocaleString()}
+                    </p>
+                    {isAdminUser && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct(item.product)}
+                        className="text-[10px] font-semibold text-brass hover:underline"
+                      >
+                        ✎ Edit
+                      </button>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2 mt-2">
                     <button
                       onClick={() =>
@@ -894,6 +925,7 @@ export default function App() {
                 onToggleWishlist={toggleWishlist}
                 onAddToCart={addToCart}
                 onSelect={goToProduct}
+                onAdminEdit={isAdminUser ? (prod) => setEditingProduct(prod) : undefined}
               />
             ))}
           </div>
@@ -1266,6 +1298,7 @@ export default function App() {
                   onToggleWishlist={toggleWishlist}
                   onAddToCart={addToCart}
                   onSelect={goToProduct}
+                  onAdminEdit={isAdminUser ? (prod) => setEditingProduct(prod) : undefined}
                 />
               ))}
             </div>
@@ -1345,9 +1378,20 @@ export default function App() {
           <p className="text-[10px] text-brass uppercase tracking-widest mb-2">
             {selectedProduct.category}
           </p>
-          <h1 className="font-display text-2xl md:text-3xl text-charcoal leading-tight mb-3">
-            {selectedProduct.name}
-          </h1>
+          <div className="flex items-start justify-between gap-3 mb-3">
+            <h1 className="font-display text-2xl md:text-3xl text-charcoal leading-tight">
+              {selectedProduct.name}
+            </h1>
+            {isAdminUser && (
+              <button
+                type="button"
+                onClick={() => setEditingProduct(selectedProduct)}
+                className="shrink-0 px-3.5 py-1.5 rounded-full bg-charcoal text-brass-pale border border-brass-light/50 text-xs font-semibold hover:bg-brass hover:text-cream transition-colors"
+              >
+                ✎ Edit Product
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-3 mb-4">
             <Stars rating={selectedProduct.rating} size="md" />
@@ -1596,9 +1640,20 @@ export default function App() {
                   <p className="text-[10px] text-brass uppercase tracking-widest">
                     {item.product.category}
                   </p>
-                  <h3 className="font-display text-charcoal text-sm leading-snug mt-0.5">
-                    {item.product.name}
-                  </h3>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="font-display text-charcoal text-sm leading-snug mt-0.5">
+                      {item.product.name}
+                    </h3>
+                    {isAdminUser && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct(item.product)}
+                        className="shrink-0 px-2.5 py-0.5 rounded-full bg-charcoal text-brass-pale text-[10px] font-semibold hover:bg-brass hover:text-cream"
+                      >
+                        ✎ Edit
+                      </button>
+                    )}
+                  </div>
                   <p className="text-xs text-brown-light mt-1">
                     {item.product.material} · {item.product.weight}
                   </p>
@@ -1765,6 +1820,7 @@ export default function App() {
               onToggleWishlist={toggleWishlist}
               onAddToCart={addToCart}
               onSelect={goToProduct}
+              onAdminEdit={isAdminUser ? (prod) => setEditingProduct(prod) : undefined}
             />
           ))}
         </div>
@@ -2229,7 +2285,34 @@ export default function App() {
     }
   }
 
-  const isAdminUser = isLoggedIn && ["ADMIN", "SUPER_ADMIN"].includes(String(account?.role || "").toUpperCase())
+  const refreshProductsInPlace = async (updatedId?: number) => {
+    const rows = await productApi.list()
+    const normalized = rows.map(normalizeApiProduct)
+    setProducts(normalized)
+    if (updatedId && selectedProduct?.id === updatedId) {
+      const fresh = await productApi.get(updatedId).then(normalizeApiProduct).catch(() => normalized.find((x) => x.id === updatedId) || null)
+      if (fresh) setSelectedProduct(fresh)
+    }
+    setCart((prev) =>
+      prev.map((item) => {
+        const match = normalized.find((x) => x.id === item.product.id)
+        return match ? { ...item, product: match } : item
+      }),
+    )
+    showToast("Product saved to MongoDB Atlas")
+  }
+
+  const handleDeletedInPlace = async (deletedId: number) => {
+    setProducts((prev) => prev.filter((x) => x.id !== deletedId))
+    setCart((prev) => prev.filter((x) => x.product.id !== deletedId))
+    setWishlist((prev) => prev.filter((id) => id !== deletedId))
+    if (selectedProduct?.id === deletedId) {
+      setSelectedProduct(null)
+      setPage("shop")
+    }
+    showToast("Product deleted")
+  }
+
   const currentCmsSlug = page === "custom" ? "custom-order" : ["home", "about", "faq", "journal", "contact"].includes(page) ? page : "home"
 
   if (showAdmin) {
@@ -2250,12 +2333,33 @@ export default function App() {
       {CartDrawer}
       {AuthModal}
 
+      {/* On-Screen Product Edit / Create Modal */}
+      {(editingProduct || creatingProduct) && isAdminUser && (
+        <QuickProductEditModal
+          product={editingProduct}
+          categories={categories.map((c) => c.name).filter(Boolean)}
+          onClose={() => {
+            setEditingProduct(null)
+            setCreatingProduct(false)
+          }}
+          onSaved={refreshProductsInPlace}
+          onDeleted={handleDeletedInPlace}
+        />
+      )}
+
       {/* Floating Admin Quick-Edit Toolbar when logged in as Admin */}
       {isAdminUser && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 bg-charcoal text-cream px-3.5 py-2.5 rounded-full shadow-2xl border border-brass-light/40">
+        <div className="fixed bottom-5 right-5 z-50 flex flex-wrap items-center gap-2 bg-charcoal text-cream px-3.5 py-2.5 rounded-full shadow-2xl border border-brass-light/40">
           <span className="text-[11px] font-medium text-brass-pale pl-1">
             ✦ Admin ({account?.name || "Admin"})
           </span>
+          <button
+            type="button"
+            onClick={() => setCreatingProduct(true)}
+            className="px-3 py-1 text-[11px] font-semibold rounded-full bg-amber-700 text-cream hover:opacity-90 transition-opacity"
+          >
+            + Add Product
+          </button>
           <button
             type="button"
             onClick={() => {

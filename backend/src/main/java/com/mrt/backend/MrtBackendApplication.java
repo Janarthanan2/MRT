@@ -971,7 +971,7 @@ class MrtController {
                 .set("category_id", categoryId)
                 .set("sku", b.get("sku"))
                 .set("price", toDouble(b.get("price")))
-                .set("original_price", b.get("originalPrice") != null ? toDouble(b.get("originalPrice")) : null)
+                .set("original_price", b.get("originalPrice") != null && !String.valueOf(b.get("originalPrice")).isBlank() ? toDouble(b.get("originalPrice")) : null)
                 .set("image_url", b.getOrDefault("image", b.get("imageUrl")))
                 .set("material", b.get("material"))
                 .set("weight", b.get("weight"))
@@ -980,6 +980,16 @@ class MrtController {
                 .set("description", b.get("description"))
                 .set("status", String.valueOf(b.getOrDefault("status", "ACTIVE")).toUpperCase(Locale.ROOT))
                 .set("updated_at", Instant.now().toString());
+        if (b.containsKey("featured")) {
+            u.set("featured", Boolean.parseBoolean(String.valueOf(b.get("featured"))));
+        }
+        if (b.containsKey("badge")) {
+            Object badge = b.get("badge");
+            u.set("badge", badge == null || String.valueOf(badge).isBlank() ? null : String.valueOf(badge));
+        }
+        if (b.containsKey("occasion")) {
+            u.set("occasion", b.get("occasion"));
+        }
         mongo.updateFirst(Query.query(Criteria.where("id").is(id)), u, "products");
         return product(id);
     }
