@@ -1,7 +1,6 @@
 package in.mrt;
 
 import org.bson.Document;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -19,10 +18,7 @@ import java.util.Map;
 public class DataSeeder {
 
     @Bean
-    CommandLineRunner seed(
-            MongoTemplate mongo,
-            @Value("${mrt.seed.default-products:false}") boolean seedDefaultProducts
-    ) {
+    CommandLineRunner seed(MongoTemplate mongo) {
         return args -> {
             if (mongo.count(new Query(), "categories") == 0) {
                 String[] cats = {
@@ -44,21 +40,6 @@ public class DataSeeder {
                             .append("status", "ACTIVE");
                     mongo.save(doc, "categories");
                 }
-            }
-
-            if (seedDefaultProducts && mongo.count(new Query(), "products") == 0) {
-                add(mongo, "Dancing Ganesha Brass Idol", 3L, 2499, 3299, 48, true, "Bestseller", "Puja & Festivals");
-                add(mongo, "Traditional Brass Puja Thali Set", 1L, 1899, 2499, 32, true, null, "Daily Puja");
-                add(mongo, "Antique Brass Hanging Diya", 2L, 1299, null, 25, true, "New Arrival", "Diwali & Puja");
-                add(mongo, "Brass Urli Bowl — Floral Rim", 4L, 3299, 4199, 18, true, null, "Home Décor");
-                add(mongo, "Engraved Brass Kalash", 5L, 1499, null, 20, true, null, "Religious Ceremonies");
-                add(mongo, "Brass Krishna Flute Player Idol", 3L, 2899, null, 16, true, "Top Rated", "Janmashtami & Gifting");
-                add(mongo, "Brass Temple Bell — Medium", 1L, 799, 999, 40, true, null, "Daily Puja");
-                add(mongo, "Brass Plate — Madhubani Motif", 6L, 1899, null, 22, true, null, "Corporate & Festival Gifts");
-                add(mongo, "Kuthu Vilakku — Antique Brass Lamp", 2L, 4499, null, 0, false, "Limited Stock", "Weddings & Temples");
-                add(mongo, "Peacock Brass Incense Holder", 1L, 599, null, 50, true, null, "Daily Puja");
-                add(mongo, "Brass Lakshmi Idol — Seated Pose", 3L, 3199, null, 14, true, null, "Diwali & Housewarming");
-                add(mongo, "Mughal Brass Jewelry Box", 8L, 1799, 2299, 19, true, null, "Gifting");
             }
 
             if (mongo.count(new Query(), "store_config") == 0) {
@@ -201,28 +182,6 @@ public class DataSeeder {
                         ));
             }
         };
-    }
-
-    private void add(MongoTemplate mongo, String name, long categoryId, double price, Integer originalPrice,
-                     int stock, boolean featured, String badge, String occasion) {
-        long id = nextSeq(mongo, "products");
-        Document doc = new Document("_id", id)
-                .append("id", id)
-                .append("name", name)
-                .append("category_id", categoryId)
-                .append("sku", "MRT-" + Math.abs(name.hashCode()))
-                .append("price", price)
-                .append("original_price", originalPrice)
-                .append("stock", stock)
-                .append("status", stock > 0 ? "ACTIVE" : "OUT_OF_STOCK")
-                .append("featured", featured)
-                .append("badge", badge)
-                .append("occasion", occasion)
-                .append("rating", 0.0)
-                .append("review_count", 0)
-                .append("created_at", Instant.now().toString())
-                .append("updated_at", Instant.now().toString());
-        mongo.save(doc, "products");
     }
 
     private static Document section(String id, String type, int order, boolean visible,

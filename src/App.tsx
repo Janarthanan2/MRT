@@ -364,7 +364,11 @@ export default function App() {
   }, [products, filterCat, filterMax, filterRating, filterStock, searchQuery, sortBy])
 
   const wishlistProducts = products.filter((p) => wishlist.includes(p.id))
-  const featuredProducts = products.filter((p) => p.featured)
+  const featuredProducts = useMemo(() => {
+    const explicit = products.filter((p) => p.featured)
+    return explicit.length ? explicit : products.slice(0, 8)
+  }, [products])
+  const heroProduct = featuredProducts[0] || products[0] || null
 
   // ── Header ─────────────────────────────────────────────────────────────────
 
@@ -848,29 +852,52 @@ export default function App() {
             </div>
           </div>
 
-          {/* Hero product highlight */}
-          <div className="hidden md:flex justify-end">
-            <div className="relative">
-              <div className="w-72 h-80 border border-brass-light/30 rounded-sm overflow-hidden">
-                <img
-                  src="https://images.unsplash.com/photo-1767184122148-544404ead960?w=600&h=700&fit=crop&auto=format"
-                  alt="Golden Ganesha idol"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="absolute -bottom-4 -left-4 bg-cream/95 rounded border border-sand p-4 max-w-[180px] shadow-xl">
-                <p className="text-[10px] text-brass uppercase tracking-widest mb-1">
-                  Bestseller
-                </p>
-                <p className="font-display text-charcoal text-sm leading-tight">
-                  Dancing Ganesha Idol
-                </p>
-                <p className="text-brass font-semibold text-base mt-1">
-                  ₹2,499
-                </p>
+          {/* Hero product highlight (dynamic from live catalog) */}
+          {heroProduct && (
+            <div className="hidden md:flex justify-end">
+              <div
+                className="relative cursor-pointer group"
+                onClick={() => goToProduct(heroProduct)}
+              >
+                <div className="w-72 h-80 border border-brass-light/30 rounded-sm overflow-hidden bg-charcoal-light">
+                  {heroProduct.image ? (
+                    <img
+                      src={heroProduct.image}
+                      alt={heroProduct.name}
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-sand/50 text-xs font-display italic">
+                      {heroProduct.name}
+                    </div>
+                  )}
+                </div>
+                {isAdminUser && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setEditingProduct(heroProduct)
+                    }}
+                    className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-charcoal/90 text-brass-pale border border-brass-light/50 text-[10px] font-semibold uppercase tracking-wider hover:bg-brass hover:text-cream shadow-md"
+                  >
+                    ✎ Edit
+                  </button>
+                )}
+                <div className="absolute -bottom-4 -left-4 bg-cream/95 rounded border border-sand p-4 max-w-[200px] shadow-xl">
+                  <p className="text-[10px] text-brass uppercase tracking-widest mb-1">
+                    {heroProduct.badge || heroProduct.category || "Featured"}
+                  </p>
+                  <p className="font-display text-charcoal text-sm leading-tight line-clamp-2">
+                    {heroProduct.name}
+                  </p>
+                  <p className="text-brass font-semibold text-base mt-1">
+                    ₹{heroProduct.price.toLocaleString()}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       </section>
 
