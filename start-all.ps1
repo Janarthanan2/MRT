@@ -22,8 +22,16 @@ function Test-PortListening([int]$Port) {
   return [bool](Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 }
 
-# Use Atlas profile automatically if MONGODB_URI is set
-$atlasCmd = if ($env:MONGODB_URI) { "`$env:SPRING_PROFILES_ACTIVE='atlas';" } else { "" }
+# Require MongoDB Atlas URI (never fall back to local embedded MongoDB)
+if (-not $env:MONGODB_URI) {
+  $env:MONGODB_URI = Read-Host "Enter MONGODB_URI (mongodb+srv://...)"
+}
+if (-not $env:MONGODB_URI) {
+  Write-Error "MONGODB_URI is required to connect to MongoDB Atlas."
+  exit 1
+}
+
+$atlasCmd = "`$env:SPRING_PROFILES_ACTIVE='atlas';"
 
 # Start Core Backend (:8081 + auto-starts ML v2 on :8000) and API Gateway (:8080) simultaneously
 if (-not (Test-PortListening 8081)) {
