@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect } from "react"
+import { useState, useMemo, useCallback, useEffect, useRef } from "react"
 import Admin from "./Admin"
 import { authApi, productApi, categoryApi, cartApi, wishlistApi, customOrderApi, orderApi, userApi, paymentApi, storeApi, cmsApi, reviewApi, addressApi, notificationApi, offerApi, quotationApi } from "./api/api"
 import CmsSectionRenderer from "./CmsSectionRenderer"
@@ -418,9 +418,36 @@ export default function App() {
   const wishlistProducts = products.filter((p) => wishlist.includes(p.id))
   const featuredProducts = useMemo(() => {
     const explicit = products.filter((p) => p.featured)
-    return explicit.length ? explicit : products.slice(0, 8)
+    if (explicit.length) return explicit
+    const withImages = products.filter((p) => Boolean(p.image))
+    return (withImages.length >= 8 ? withImages : products).slice(0, 8)
   }, [products])
-  const heroProduct = featuredProducts[0] || products[0] || null
+
+  const heroPool = useMemo(() => {
+    const withImages = [...products]
+      .filter((p) => Boolean(p.image))
+      .sort((a, b) => a.id - b.id)
+    return withImages.length > 0 ? withImages : products
+  }, [products])
+
+  const [heroIndex, setHeroIndex] = useState(0)
+  const categoryNavRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (heroPool.length <= 1) return
+    const timer = window.setInterval(() => {
+      setHeroIndex((prev) => (prev + 1) % heroPool.length)
+    }, 10000)
+    return () => window.clearInterval(timer)
+  }, [heroPool.length])
+
+  const heroProduct = heroPool.length > 0 ? heroPool[heroIndex % heroPool.length] : null
+
+  const scrollCategoryBar = useCallback((dir: "left" | "right") => {
+    const el = categoryNavRef.current
+    if (!el) return
+    el.scrollBy({ left: dir === "left" ? -300 : 300, behavior: "smooth" })
+  }, [])
 
   // ── Header ─────────────────────────────────────────────────────────────────
 
@@ -589,41 +616,71 @@ export default function App() {
         </div>
       </div>
 
-      {/* Category nav */}
-      <nav className="border-t border-sand/50 hidden md:block">
-        <div className="max-w-7xl mx-auto px-4 flex items-center gap-1 overflow-x-auto scrollbar-none py-1.5">
+      {/* Category nav with Left & Right navigation arrows */}
+      <nav className="border-t border-sand/50">
+        <div className="max-w-7xl mx-auto px-2 sm:px-4 flex items-center gap-1.5 py-1.5">
           <button
-            onClick={() => {
-              setFilterCat("")
-              navTo("shop")
-            }}
-            className={`whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 rounded transition-colors ${
-              page === "shop" && filterCat === ""
-                ? "bg-brass text-cream font-medium"
-                : "text-brown-mid hover:text-brass hover:bg-ivory"
-            }`}
+            type="button"
+            onClick={() => scrollCategoryBar("left")}
+            aria-label="Scroll categories left"
+            title="Previous categories"
+            className="shrink-0 w-7 h-7 rounded-full border border-sand bg-ivory text-brown-mid hover:border-brass hover:bg-brass hover:text-cream flex items-center justify-center transition-colors shadow-2xs"
           >
-            All Products
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
           </button>
-          {categories.map((c) => (
+
+          <div
+            ref={categoryNavRef}
+            className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto scrollbar-none scroll-smooth"
+          >
             <button
-              key={c.id}
               onClick={() => {
-                setFilterCat(c.name)
+                setFilterCat("")
                 navTo("shop")
               }}
               className={`whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 rounded transition-colors ${
-                page === "shop" && filterCat === c.name
+                page === "shop" && filterCat === ""
                   ? "bg-brass text-cream font-medium"
                   : "text-brown-mid hover:text-brass hover:bg-ivory"
               }`}
             >
-              {c.name}
+              All Products
             </button>
-          ))}
+            {categories.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => {
+                  setFilterCat(c.name)
+                  navTo("shop")
+                }}
+                className={`whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 rounded transition-colors ${
+                  page === "shop" && filterCat === c.name
+                    ? "bg-brass text-cream font-medium"
+                    : "text-brown-mid hover:text-brass hover:bg-ivory"
+                }`}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => scrollCategoryBar("right")}
+            aria-label="Scroll categories right"
+            title="More categories"
+            className="shrink-0 w-7 h-7 rounded-full border border-sand bg-ivory text-brown-mid hover:border-brass hover:bg-brass hover:text-cream flex items-center justify-center transition-colors shadow-2xs"
+          >
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+
           <button
             onClick={() => navTo("custom")}
-            className="whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 text-brass font-semibold hover:bg-brass hover:text-cream rounded transition-colors ml-auto"
+            className="hidden lg:inline-flex shrink-0 whitespace-nowrap text-[11px] tracking-wide px-3 py-1.5 text-brass font-semibold border border-brass/30 hover:bg-brass hover:text-cream rounded transition-colors ml-1"
           >
             Custom & Bulk Orders
           </button>
@@ -935,23 +992,50 @@ export default function App() {
             </div>
           </div>
 
-          {/* Hero product highlight (dynamic from live catalog) */}
+          {/* Hero product highlight (rotates every 10s across catalog products) */}
           {heroProduct && (
             <div className="hidden md:flex justify-end">
               <div
                 className="relative cursor-pointer group"
                 onClick={() => goToProduct(heroProduct)}
               >
-                <div className="w-72 h-80 border border-brass-light/30 rounded-sm overflow-hidden bg-charcoal-light">
+                <div className="w-72 h-80 border border-brass-light/30 rounded-sm overflow-hidden bg-charcoal-light relative">
                   {heroProduct.image ? (
                     <img
+                      key={heroProduct.id}
                       src={heroProduct.image}
                       alt={heroProduct.name}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      className="w-full h-full object-cover transition-all duration-500 group-hover:scale-105 fade-in"
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center text-sand/50 text-xs font-display italic">
+                    <div className="w-full h-full flex items-center justify-center text-sand/50 text-xs font-display italic p-4 text-center">
                       {heroProduct.name}
+                    </div>
+                  )}
+                  {heroPool.length > 1 && (
+                    <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1 z-10">
+                      <button
+                        type="button"
+                        aria-label="Previous featured product"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setHeroIndex((prev) => (prev - 1 + heroPool.length) % heroPool.length)
+                        }}
+                        className="w-6 h-6 rounded-full bg-charcoal/80 text-cream border border-brass-light/40 hover:bg-brass flex items-center justify-center text-xs transition-colors"
+                      >
+                        ‹
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Next featured product"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setHeroIndex((prev) => (prev + 1) % heroPool.length)
+                        }}
+                        className="w-6 h-6 rounded-full bg-charcoal/80 text-cream border border-brass-light/40 hover:bg-brass flex items-center justify-center text-xs transition-colors"
+                      >
+                        ›
+                      </button>
                     </div>
                   )}
                 </div>
@@ -967,16 +1051,23 @@ export default function App() {
                     ✎ Edit
                   </button>
                 )}
-                <div className="absolute -bottom-4 -left-4 bg-cream/95 rounded border border-sand p-4 max-w-[200px] shadow-xl">
-                  <p className="text-[10px] text-brass uppercase tracking-widest mb-1">
+                <div className="absolute -bottom-4 -left-4 bg-cream/95 rounded border border-sand p-4 max-w-[215px] shadow-xl">
+                  <p className="text-[10px] text-brass uppercase tracking-widest mb-1 truncate">
                     {heroProduct.badge || heroProduct.category || "Featured"}
                   </p>
                   <p className="font-display text-charcoal text-sm leading-tight line-clamp-2">
                     {heroProduct.name}
                   </p>
-                  <p className="text-brass font-semibold text-base mt-1">
-                    ₹{heroProduct.price.toLocaleString()}
-                  </p>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <p className="text-brass font-semibold text-base">
+                      ₹{heroProduct.price.toLocaleString()}
+                    </p>
+                    {heroProduct.originalPrice && (
+                      <span className="text-[11px] text-brown-light line-through">
+                        ₹{heroProduct.originalPrice.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
