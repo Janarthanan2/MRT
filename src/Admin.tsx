@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useEffect } from 'react'
-import { adminApi, authApi } from './api/api'
+import { adminApi, authApi, storeApi } from './api/api'
 import CmsEditor from './CmsEditor'
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line,
@@ -18,11 +18,11 @@ interface Product {
   id: number; name: string; category: string; price: number; stock: number
   status: 'Active' | 'Inactive' | 'Draft'; material: string; weight: string
   dimensions: string; sku: string; antique: boolean; customizable: boolean
-  image_url?: string
+  image_url?: string; description?: string
 }
 
 interface Order {
-  id: string; customer: string; date: string; items: number; total: number
+  dbId: number; id: string; customer: string; date: string; items: number; total: number
   payment: 'Paid' | 'Pending' | 'Failed' | 'Refunded'
   status: 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Returned'
   city: string
@@ -37,8 +37,8 @@ interface Customer {
 
 interface CustomRequest {
   id: string; name: string; email: string; phone: string; product: string
-  qty: number; details: string; date: string; status: 'New' | 'In Review' | 'Quoted' | 'Confirmed' | 'Declined'
-  budget?: number
+  qty: number; details: string; date: string; status: 'New' | 'In Review' | 'Quoted' | 'Renegotiating' | 'Confirmed' | 'Declined'
+  budget?: number; renegotiationNote?: string
 }
 
 // ─── API-backed data ─────────────────────────────────────────────────────────
@@ -65,7 +65,12 @@ function StatusBadge({ status }: { status: string }) {
     'New': 'bg-blue-100 text-blue-700',
     'In Review': 'bg-amber-100 text-amber-700',
     'Quoted': 'bg-purple-100 text-purple-700',
+    'Renegotiating': 'bg-orange-100 text-orange-800',
+    'Renegotiation Requested': 'bg-orange-100 text-orange-800',
     'Confirmed': 'bg-green-100 text-green-800',
+    'Accepted': 'bg-green-100 text-green-800',
+    'Sent': 'bg-blue-100 text-blue-700',
+    'Rejected': 'bg-red-100 text-red-700',
     'Declined': 'bg-red-100 text-red-700',
   }
   return (
@@ -188,6 +193,9 @@ export default function Admin({
   initialCmsSlug?: string
 }) {
   const [loggedIn, setLoggedIn] = useState(false)
+  const [adminUser, setAdminUser] = useState<{ name?: string; email?: string; role?: string } | null>(null)
+  const [dbHealth, setDbHealth] = useState<{ mongodb: string; database?: string } | null>(null)
+  const [adminNotice, setAdminNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [sessionChecking, setSessionChecking] = useState(() => Boolean(localStorage.getItem('mrt_access_token')))
   const [loginForm, setLoginForm] = useState({ email: '', password: '', remember: false })
   const [loginError, setLoginError] = useState('')
@@ -245,6 +253,34 @@ export default function Admin({
   const [selectedReq, setSelectedReq] = useState<CustomRequest | null>(null)
   const [showQuoteForm, setShowQuoteForm] = useState(false)
   const [quoteForm, setQuoteForm] = useState({ amount: '', validity: '30', notes: '', deliveryDays: '45' })
+
+  // Additional admin modal / form states for full backend connectivity
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
+  const [customerOrdersList, setCustomerOrdersList] = useState<any[]>([])
+  const [showOfferForm, setShowOfferForm] = useState(false)
+  const [editOffer, setEditOffer] = useState<any | null>(null)
+  const [offerForm, setOfferForm] = useState({ code: '', title: '', discountType: 'PERCENTAGE', discountValue: '', minOrder: '0', validity: '31 Dec 2026', active: true })
+  const [showAdminUserForm, setShowAdminUserForm] = useState(false)
+  const [editAdminUser, setEditAdminUser] = useState<any | null>(null)
+  const [adminUserForm, setAdminUserForm] = useState({ name: '', email: '', password: '', role: 'ADMIN' })
+  const [stockEditProduct, setStockEditProduct] = useState<Product | null>(null)
+  const [stockEditValue, setStockEditValue] = useState('')
+  const [settingsMap, setSettingsMap] = useState<Record<string, string>>({
+    storeName: 'MRT Metal Mart',
+    gstNumber: '27AAFCM1234A1Z5',
+    contactEmail: 'orders@mrtmetalmart.in',
+    contactPhone: '+91 98765 43210',
+    freeShippingThreshold: '2000',
+    standardShippingRate: '120',
+    expressShippingRate: '299',
+    estimatedDeliveryDays: '5-7',
+  })
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
+
+  const flashNotice = (type: 'ok' | 'err', text: string) => {
+    setAdminNotice({ type, text })
+    setTimeout(() => setAdminNotice(prev => prev?.text === text ? null : prev), 4000)
+  }
 
   // ML v2 Classifier state
   const [mlQuery, setMlQuery] = useState('')
@@ -322,6 +358,7 @@ export default function Admin({
       const role = String(user?.role ?? user?.ROLE ?? user?.user_role ?? user?.USER_ROLE ?? user?.userRole ?? user?.USERROLE ?? '').trim().toUpperCase()
 
       if (role === 'SUPER_ADMIN' || role === 'ADMIN') {
+        setAdminUser({ name: user?.name || user?.email || 'Admin', email: user?.email, role })
         setLoggedIn(true)
         setLoginError('')
       } else {
@@ -351,6 +388,7 @@ export default function Admin({
         const user = result?.user ?? result?.data?.user ?? result?.data ?? result
         const role = String(user?.role ?? user?.ROLE ?? user?.user_role ?? user?.USER_ROLE ?? user?.userRole ?? user?.USERROLE ?? '').trim().toUpperCase()
         if (role === 'ADMIN' || role === 'SUPER_ADMIN') {
+          setAdminUser({ name: user?.name || user?.email || 'Admin', email: user?.email, role })
           setLoggedIn(true)
           setLoginError('')
         } else {
@@ -427,9 +465,26 @@ export default function Admin({
 
   const openEditProduct = (p: Product) => {
     setEditProduct(p)
-    setProductForm({ name: p.name, category: p.category, price: String(p.price), stock: String(p.stock), material: p.material, dimensions: p.dimensions, weight: p.weight, sku: p.sku, status: p.status, antique: p.antique, customizable: p.customizable, description: '', imageUrl: p.image_url || '' })
+    setProductForm({ name: p.name, category: p.category, price: String(p.price), stock: String(p.stock), material: p.material, dimensions: p.dimensions, weight: p.weight, sku: p.sku, status: p.status, antique: p.antique, customizable: p.customizable, description: p.description || '', imageUrl: p.image_url || '' })
     setShowProductForm(true)
   }
+
+  const mapAdminProduct = (p: any): Product => ({
+    id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
+    name: String(p.name ?? p.product_name ?? p.productName ?? p.title ?? ''),
+    category: String((typeof p.category === 'object' ? p.category?.name : p.category) ?? p.category_name ?? p.categoryName ?? p.category_id ?? ''),
+    price: Number(p.price ?? p.sale_price ?? p.salePrice ?? p.selling_price ?? p.sellingPrice ?? p.unit_price ?? p.unitPrice ?? p.original_price ?? p.originalPrice ?? 0),
+    stock: Number(p.stock ?? p.stock_quantity ?? p.stockQuantity ?? p.quantity ?? p.available_stock ?? p.availableStock ?? p.inventory_quantity ?? 0),
+    status: (() => { const value = String(p.status ?? (p.active === false || p.is_active === false ? 'Inactive' : 'Active')).toUpperCase(); return (value === 'ACTIVE' ? 'Active' : value === 'DRAFT' ? 'Draft' : 'Inactive') as Product['status'] })(),
+    material: String(p.material ?? ''),
+    weight: String(p.weight ?? ''),
+    dimensions: String(p.dimensions ?? ''),
+    sku: String(p.sku ?? p.product_sku ?? p.productSku ?? p.sku_code ?? p.skuCode ?? ''),
+    antique: Boolean(p.antique ?? p.is_antique),
+    customizable: Boolean(p.customizable ?? p.is_customizable ?? p.isCustomizable),
+    image_url: String(p.image_url ?? p.image ?? ''),
+    description: String(p.description ?? ''),
+  })
 
   const saveProduct = async () => {
     try {
@@ -445,6 +500,8 @@ export default function Admin({
         sku: productForm.sku.trim(),
         description: productForm.description,
         imageUrl: productForm.imageUrl.trim() || undefined,
+        antique: productForm.antique,
+        customizable: productForm.customizable,
         featured: false,
       }
 
@@ -457,25 +514,15 @@ export default function Admin({
 
       // Reload the server's persisted records instead of manufacturing a local row.
       const rows = await adminApi.products()
-      setProducts((Array.isArray(rows) ? rows : []).map((p: any) => ({
-        id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
-        name: String(p.name ?? p.product_name ?? p.productName ?? p.title ?? ''),
-        category: String((typeof p.category === 'object' ? p.category?.name : p.category) ?? p.category_name ?? p.categoryName ?? p.category_id ?? ''),
-        price: Number(p.price ?? p.sale_price ?? p.salePrice ?? p.selling_price ?? p.sellingPrice ?? p.unit_price ?? p.unitPrice ?? p.original_price ?? p.originalPrice ?? 0),
-        stock: Number(p.stock ?? p.stock_quantity ?? p.stockQuantity ?? p.quantity ?? p.available_stock ?? p.availableStock ?? p.inventory_quantity ?? 0),
-        status: (() => { const value = String(p.status ?? (p.active === false || p.is_active === false ? 'Inactive' : 'Active')).toUpperCase(); return (value === 'ACTIVE' ? 'Active' : value === 'DRAFT' ? 'Draft' : 'Inactive') as Product['status'] })(),
-        material: String(p.material ?? ''),
-        weight: String(p.weight ?? ''),
-        dimensions: String(p.dimensions ?? ''),
-        sku: String(p.sku ?? p.product_sku ?? p.productSku ?? p.sku_code ?? p.skuCode ?? ''),
-        antique: Boolean(p.antique ?? p.is_antique),
-        customizable: Boolean(p.customizable ?? p.is_customizable ?? p.isCustomizable),
-      })))
+      setProducts((Array.isArray(rows) ? rows : []).map(mapAdminProduct))
       setShowProductForm(false)
       setEditProduct(null)
       setLoginError('')
+      flashNotice('ok', editProduct ? 'Product updated in MongoDB.' : 'Product created in MongoDB.')
     } catch (error) {
-      setLoginError(error instanceof Error ? error.message : 'Could not save product.')
+      const msg = error instanceof Error ? error.message : 'Could not save product.'
+      setLoginError(msg)
+      flashNotice('err', msg)
     }
   }
 
@@ -484,17 +531,7 @@ export default function Admin({
       const nextStatus = product.status === 'Active' ? 'Inactive' : 'Active'
       await adminApi.productStatus(product.id, nextStatus.toUpperCase())
       const rows = await adminApi.products()
-      setProducts((Array.isArray(rows) ? rows : []).map((p: any) => ({
-        id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
-        name: String(p.name ?? p.product_name ?? p.productName ?? p.title ?? ''),
-        category: String((typeof p.category === 'object' ? p.category?.name : p.category) ?? p.category_name ?? p.categoryName ?? p.category_id ?? ''),
-        price: Number(p.price ?? p.sale_price ?? p.salePrice ?? p.selling_price ?? p.sellingPrice ?? p.unit_price ?? p.unitPrice ?? p.original_price ?? p.originalPrice ?? 0),
-        stock: Number(p.stock ?? p.stock_quantity ?? p.stockQuantity ?? p.quantity ?? p.available_stock ?? p.availableStock ?? p.inventory_quantity ?? 0),
-        status: (() => { const value = String(p.status ?? 'Active').toUpperCase(); return (value === 'ACTIVE' ? 'Active' : value === 'DRAFT' ? 'Draft' : 'Inactive') as Product['status'] })(),
-        material: String(p.material ?? ''), weight: String(p.weight ?? ''), dimensions: String(p.dimensions ?? ''),
-        sku: String(p.sku ?? p.product_sku ?? p.productSku ?? p.sku_code ?? p.skuCode ?? ''),
-        antique: Boolean(p.antique ?? p.is_antique), customizable: Boolean(p.customizable ?? p.is_customizable ?? p.isCustomizable),
-      })))
+      setProducts((Array.isArray(rows) ? rows : []).map(mapAdminProduct))
       setLoginError('')
     } catch (error) {
       setLoginError(error instanceof Error ? error.message : 'Could not update product status.')
@@ -519,34 +556,31 @@ export default function Admin({
       loader().then(setter).catch(() => {})
     }
 
+    load(storeApi.health, (h: any) => setDbHealth({ mongodb: h?.mongodb || 'CONNECTED', database: h?.database }))
     load(adminApi.dashboard, setDashboardSummary)
     load(adminApi.mlMetadata, (meta: any) => {
       if (Array.isArray(meta?.sampleQueries)) setMlSampleQueries(meta.sampleQueries)
     })
     load(adminApi.categories, (rows: any[]) => setCategories(rows.map((c: any) => ({ id: Number(c.id), name: c.name || '', image_url: c.image_url || '', description: c.description || '', active: c.active !== false, status: c.status || '', product_count: Number(c.product_count || 0) }))))
-    load(adminApi.products, (rows: any[]) => setProducts((Array.isArray(rows) ? rows : []).map((p: any) => ({
-      id: Number(p.id ?? p.product_id ?? p.productId ?? 0),
-      name: String(p.name ?? p.product_name ?? p.productName ?? p.title ?? ''),
-      category: String(
-        (typeof p.category === 'object' ? p.category?.name : p.category) ??
-        p.category_name ?? p.categoryName ?? p.category_id ?? ''
-      ),
-      price: Number(p.price ?? p.sale_price ?? p.salePrice ?? p.selling_price ?? p.sellingPrice ?? p.unit_price ?? p.unitPrice ?? p.original_price ?? p.originalPrice ?? 0),
-      stock: Number(p.stock ?? p.stock_quantity ?? p.stockQuantity ?? p.quantity ?? p.available_stock ?? p.availableStock ?? p.inventory_quantity ?? 0),
-      status: (() => { const value = String(p.status ?? (p.active === false || p.is_active === false ? 'Inactive' : 'Active')).toUpperCase(); return (value === 'ACTIVE' ? 'Active' : value === 'DRAFT' ? 'Draft' : 'Inactive') as Product['status'] })(),
-      material: String(p.material ?? ''),
-      weight: String(p.weight ?? ''),
-      dimensions: String(p.dimensions ?? ''),
-      sku: String(p.sku ?? p.product_sku ?? p.productSku ?? p.sku_code ?? p.skuCode ?? ''),
-      antique: Boolean(p.antique ?? p.is_antique),
-      customizable: Boolean(p.customizable ?? p.is_customizable ?? p.isCustomizable),
-    }))))
+    load(adminApi.products, (rows: any[]) => setProducts((Array.isArray(rows) ? rows : []).map(mapAdminProduct)))
     load(adminApi.orders, (rows: any[]) => setOrders(rows.map((o: any) => ({
+      dbId: Number(o.id ?? 0),
       id: o.order_number || String(o.id), customer: o.customer || '', date: o.created_at || '',
-      items: Number(o.items_count || o.items || 0), total: Number(o.total || 0),
+      items: Number(o.items_count ?? (Array.isArray(o.items) ? o.items.length : o.items) ?? 0), total: Number(o.total || 0),
       payment: (o.payment_status || 'Pending') as Order['payment'],
       status: (o.status || 'Processing') as Order['status'], city: o.city || '',
     }))))
+    load(adminApi.settings, (rows: any) => {
+      if (Array.isArray(rows) && rows.length) {
+        setSettingsMap(prev => {
+          const next = { ...prev }
+          rows.forEach((r: any) => {
+            if (r?.setting_key) next[r.setting_key] = String(r.setting_value ?? '')
+          })
+          return next
+        })
+      }
+    })
     load(adminApi.customers, (rows: any[]) => setCustomers(rows.map((c: any) => ({
       id: Number(c.id ?? c.user_id ?? 0),
       name: String(c.name ?? c.full_name ?? [c.first_name ?? c.firstName, c.last_name ?? c.lastName].filter(Boolean).join(' ') ?? ''),
@@ -563,6 +597,7 @@ export default function Admin({
       qty: Number(r.qty || r.quantity || 0), details: r.details || r.description || '',
       date: r.date || r.created_at || '', status: (r.status || 'New') as CustomRequest['status'],
       budget: r.budget == null ? undefined : Number(r.budget),
+      renegotiationNote: r.renegotiation_note || '',
     }))))
     load(adminApi.reviews, setReviews)
     load(adminApi.offers, setOffers)
@@ -966,7 +1001,10 @@ export default function Admin({
               <div>
                 <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-500 mb-1.5">Category</label>
                 <select value={productForm.category} onChange={e => setProductForm(f => ({ ...f, category: e.target.value }))} className="w-full border border-stone-200 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-amber-600">
-                  {['Brass Statues & Idols','Brass Lamps & Diyas','Brass Pooja Items','Brass Home Décor','Brass Vessels & Traditional Items','Brass Gifts','Indian Antiques','Antique-Style Collectibles'].map(c => <option key={c}>{c}</option>)}
+                  {(categories.length
+                    ? Array.from(new Set([...categories.map(c => c.name), ...(productForm.category ? [productForm.category] : [])]))
+                    : ['Brass Statues & Idols','Brass Lamps & Diyas','Brass Pooja Items','Brass Home Décor','Brass Vessels & Traditional Items','Brass Gifts','Indian Antiques','Antique-Style Collectibles']
+                  ).map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
               </div>
               <div>
@@ -1077,10 +1115,46 @@ export default function Admin({
                   <div className="flex gap-2">
                     <button onClick={() => setSelectedOrder(o)} className="text-xs font-medium hover:underline" style={{ color: BRASS }}>View</button>
                     {o.status === 'Processing' && (
-                      <button onClick={() => setOrders(prev => prev.map(x => x.id === o.id ? { ...x, status: 'Shipped' } : x))} className="text-xs text-purple-600 hover:underline">Ship</button>
+                      <button
+                        onClick={async () => {
+                          try {
+                            await adminApi.orderStatus(o.dbId, 'Shipped')
+                            setOrders(prev => prev.map(x => x.dbId === o.dbId ? { ...x, status: 'Shipped' } : x))
+                            flashNotice('ok', `Order ${o.id} marked as Shipped.`)
+                          } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update order') }
+                        }}
+                        className="text-xs text-purple-600 hover:underline"
+                      >
+                        Ship
+                      </button>
+                    )}
+                    {o.status === 'Shipped' && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            await adminApi.orderStatus(o.dbId, 'Delivered')
+                            setOrders(prev => prev.map(x => x.dbId === o.dbId ? { ...x, status: 'Delivered' } : x))
+                            flashNotice('ok', `Order ${o.id} marked as Delivered.`)
+                          } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update order') }
+                        }}
+                        className="text-xs text-green-600 hover:underline"
+                      >
+                        Deliver
+                      </button>
                     )}
                     {['Processing','Shipped'].includes(o.status) && (
-                      <button onClick={() => setOrders(prev => prev.map(x => x.id === o.id ? { ...x, status: 'Cancelled' } : x))} className="text-xs text-red-600 hover:underline">Cancel</button>
+                      <button
+                        onClick={async () => {
+                          try {
+                            await adminApi.orderStatus(o.dbId, 'Cancelled')
+                            setOrders(prev => prev.map(x => x.dbId === o.dbId ? { ...x, status: 'Cancelled' } : x))
+                            flashNotice('ok', `Order ${o.id} cancelled.`)
+                          } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to cancel order') }
+                        }}
+                        className="text-xs text-red-600 hover:underline"
+                      >
+                        Cancel
+                      </button>
                     )}
                   </div>
                 </td>
@@ -1142,8 +1216,20 @@ export default function Admin({
               </div>
 
               <div className="flex gap-3 pt-2">
-                {selectedOrder.payment === 'Paid' && selectedOrder.status === 'Delivered' && (
-                  <button className="flex-1 py-2 text-xs font-semibold border border-red-300 text-red-600 rounded-lg hover:bg-red-50">Process Refund</button>
+                {selectedOrder.payment === 'Paid' && selectedOrder.status !== 'Returned' && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        await adminApi.refund(selectedOrder.dbId)
+                        setOrders(prev => prev.map(x => x.dbId === selectedOrder.dbId ? { ...x, status: 'Returned', payment: 'Refunded' } : x))
+                        setSelectedOrder(prev => prev ? { ...prev, status: 'Returned', payment: 'Refunded' } : null)
+                        flashNotice('ok', `Refund processed for ${selectedOrder.id}.`)
+                      } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Refund failed') }
+                    }}
+                    className="flex-1 py-2 text-xs font-semibold border border-red-300 text-red-600 rounded-lg hover:bg-red-50"
+                  >
+                    Process Refund
+                  </button>
                 )}
                 <button onClick={() => setSelectedOrder(null)} className="flex-1 py-2 text-xs font-semibold text-white rounded-lg" style={{ background: BRASS }}>Close</button>
               </div>
@@ -1333,8 +1419,30 @@ export default function Admin({
                 <td className="py-3 px-3"><StatusBadge status={c.status} /></td>
                 <td className="py-3 px-3 pr-5">
                   <div className="flex gap-2">
-                    <button className="text-xs font-medium hover:underline" style={{ color: BRASS }}>View</button>
-                    <button className="text-xs text-stone-400 hover:text-stone-600">Orders</button>
+                    <button
+                      onClick={async () => {
+                        setSelectedCustomer(c)
+                        const rows = await adminApi.customerOrders(c.id).catch(() => [])
+                        setCustomerOrdersList(Array.isArray(rows) ? rows : [])
+                      }}
+                      className="text-xs font-medium hover:underline"
+                      style={{ color: BRASS }}
+                    >
+                      Orders
+                    </button>
+                    <button
+                      onClick={async () => {
+                        const next = c.status === 'Active' ? 'SUSPENDED' : 'ACTIVE'
+                        try {
+                          await adminApi.customerStatus(c.id, next)
+                          setCustomers(prev => prev.map(x => x.id === c.id ? { ...x, status: next === 'ACTIVE' ? 'Active' : 'Inactive' } : x))
+                          flashNotice('ok', `Updated ${c.name} status to ${next === 'ACTIVE' ? 'Active' : 'Inactive'}.`)
+                        } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update customer') }
+                      }}
+                      className="text-xs text-stone-500 hover:text-stone-700"
+                    >
+                      {c.status === 'Active' ? 'Suspend' : 'Activate'}
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -1342,6 +1450,38 @@ export default function Admin({
           </tbody>
         </table>
       </div>
+      {selectedCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-stone-900/40" onClick={() => setSelectedCustomer(null)} />
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="font-bold text-stone-800">{selectedCustomer.name}</h3>
+                <p className="text-xs text-stone-500">{selectedCustomer.email}</p>
+              </div>
+              <button onClick={() => setSelectedCustomer(null)} className="text-stone-400 hover:text-stone-700">✕</button>
+            </div>
+            {customerOrdersList.length === 0 ? (
+              <p className="text-xs text-stone-400 py-6 text-center">No orders found for this customer.</p>
+            ) : (
+              <div className="space-y-2">
+                {customerOrdersList.map((o: any) => (
+                  <div key={o.id} className="border border-stone-200 rounded-lg p-3 flex items-center justify-between text-xs">
+                    <div>
+                      <p className="font-mono font-semibold text-stone-700">{o.order_number || `#${o.id}`}</p>
+                      <p className="text-[10px] text-stone-400">{o.created_at}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-semibold text-stone-800">₹{Number(o.total || 0).toLocaleString()}</p>
+                      <StatusBadge status={o.status || 'Processing'} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 
@@ -1381,13 +1521,48 @@ export default function Admin({
                 <StatusBadge status={r.status} />
               </div>
             </div>
-            <p className="text-xs text-stone-600 leading-relaxed mb-4 bg-amber-50/50 rounded p-3">{r.details}</p>
+            <p className="text-xs text-stone-600 leading-relaxed mb-3 bg-amber-50/50 rounded p-3">{r.details}</p>
+            {r.renegotiationNote && (
+              <div className="mb-4 bg-orange-50 border border-orange-200 rounded p-3 text-xs text-orange-900">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-orange-700 mb-0.5">💬 Customer Renegotiation Request</p>
+                <p>{r.renegotiationNote}</p>
+              </div>
+            )}
             <div className="flex gap-2">
-              {r.status === 'New' && <button onClick={() => setRequests(prev => prev.map(x => x.id === r.id ? { ...x, status: 'In Review' } : x))} className="text-xs font-semibold px-4 py-2 rounded-lg" style={{ background: BRASS, color: 'white' }}>Start Review</button>}
-              {['New','In Review'].includes(r.status) && (
-                <button onClick={() => { setSelectedReq(r); setShowQuoteForm(true) }} className="text-xs font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: BRASS, color: BRASS }}>Create Quotation</button>
+              {r.status === 'New' && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await adminApi.customOrderStatus(Number(r.id), 'In Review')
+                      setRequests(prev => prev.map(x => x.id === r.id ? { ...x, status: 'In Review' } : x))
+                      flashNotice('ok', `Custom request #${r.id} moved to In Review.`)
+                    } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update status') }
+                  }}
+                  className="text-xs font-semibold px-4 py-2 rounded-lg"
+                  style={{ background: BRASS, color: 'white' }}
+                >
+                  Start Review
+                </button>
               )}
-              {r.status === 'New' && <button onClick={() => setRequests(prev => prev.map(x => x.id === r.id ? { ...x, status: 'Declined' } : x))} className="text-xs px-4 py-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50">Decline</button>}
+              {['New','In Review','Renegotiating'].includes(r.status) && (
+                <button onClick={() => { setSelectedReq(r); setShowQuoteForm(true) }} className="text-xs font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: BRASS, color: BRASS }}>
+                  {r.status === 'Renegotiating' ? 'Send Revised Quotation' : 'Create Quotation'}
+                </button>
+              )}
+              {['New','Renegotiating'].includes(r.status) && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await adminApi.customOrderStatus(Number(r.id), 'Declined')
+                      setRequests(prev => prev.map(x => x.id === r.id ? { ...x, status: 'Declined' } : x))
+                      flashNotice('ok', `Custom request #${r.id} declined.`)
+                    } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update status') }
+                  }}
+                  className="text-xs px-4 py-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                >
+                  Decline
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -1417,7 +1592,24 @@ export default function Admin({
               </div>
               <div className="flex gap-3 pt-2">
                 <button onClick={() => setShowQuoteForm(false)} className="flex-1 py-2.5 text-sm border border-stone-300 rounded-lg text-stone-700 hover:bg-stone-50">Cancel</button>
-                <button onClick={() => { setRequests(prev => prev.map(x => x.id === selectedReq.id ? { ...x, status: 'Quoted' } : x)); setShowQuoteForm(false) }} className="flex-1 py-2.5 text-sm font-semibold text-white rounded-lg" style={{ background: BRASS }}>
+                <button
+                  onClick={async () => {
+                    try {
+                      await adminApi.quoteCustomOrder(Number(selectedReq.id), {
+                        amount: Number(quoteForm.amount || 0),
+                        validity: quoteForm.validity,
+                        deliveryDays: quoteForm.deliveryDays,
+                        notes: quoteForm.notes,
+                      })
+                      setRequests(prev => prev.map(x => x.id === selectedReq.id ? { ...x, status: 'Quoted' } : x))
+                      setShowQuoteForm(false)
+                      setQuoteForm({ amount: '', validity: '30', notes: '', deliveryDays: '45' })
+                      flashNotice('ok', `Quotation saved and sent for request #${selectedReq.id}.`)
+                    } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to send quotation') }
+                  }}
+                  className="flex-1 py-2.5 text-sm font-semibold text-white rounded-lg"
+                  style={{ background: BRASS }}
+                >
                   Send Quotation
                 </button>
               </div>
@@ -1548,26 +1740,52 @@ export default function Admin({
     <div>
       <SectionHeader title="Customer Reviews" />
       <div className="space-y-4">
+        {reviews.length === 0 && (
+          <div className="bg-white rounded-xl border border-stone-200 p-12 text-center text-sm text-stone-400">No customer reviews yet.</div>
+        )}
         {reviews.map(r => (
           <div key={r.id} className="bg-white rounded-xl border border-stone-200 shadow-sm p-5">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-bold" style={{ background: BRASS }}>{r.customer[0]}</div>
+                <div className="w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-bold" style={{ background: BRASS }}>{(r.customer || 'C')[0]}</div>
                 <div>
-                  <p className="text-sm font-semibold text-stone-700">{r.customer}</p>
-                  <p className="text-[10px] text-stone-400">{r.product} · {r.date}</p>
+                  <p className="text-sm font-semibold text-stone-700">{r.customer || 'Customer'}</p>
+                  <p className="text-[10px] text-stone-400">{r.product || `Product #${r.product_id}`} · {r.date || r.created_at || ''}</p>
                 </div>
               </div>
               <div className="flex items-center gap-3">
-                <div className="flex text-amber-400 text-sm">{Array.from({length: r.rating}).map((_,i) => <span key={i}>★</span>)}</div>
-                <StatusBadge status={r.status} />
+                <div className="flex text-amber-400 text-sm">{Array.from({length: Number(r.rating || 0)}).map((_,i) => <span key={i}>★</span>)}</div>
+                <StatusBadge status={r.status || 'PENDING'} />
               </div>
             </div>
-            <p className="text-sm text-stone-600 mt-3 leading-relaxed italic">"{r.comment}"</p>
-            <div className="flex gap-2 mt-3">
-              {r.status === 'Flagged' && <button className="text-xs text-green-600 hover:underline font-medium">Approve</button>}
-              {r.status === 'Published' && <button className="text-xs text-red-600 hover:underline">Remove</button>}
-              <button className="text-xs text-stone-500 hover:underline">Reply</button>
+            <p className="text-sm text-stone-600 mt-3 leading-relaxed italic">"{r.comment || r.body || ''}"</p>
+            <div className="flex gap-3 mt-3">
+              {String(r.status || '').toUpperCase() !== 'APPROVED' && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await adminApi.reviewStatus(Number(r.id), 'APPROVED')
+                      setReviews(prev => prev.map(x => x.id === r.id ? { ...x, status: 'APPROVED' } : x))
+                      flashNotice('ok', 'Review approved.')
+                    } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to approve review') }
+                  }}
+                  className="text-xs text-green-600 hover:underline font-medium"
+                >
+                  Approve
+                </button>
+              )}
+              <button
+                onClick={async () => {
+                  try {
+                    await adminApi.deleteReview(Number(r.id))
+                    setReviews(prev => prev.filter(x => x.id !== r.id))
+                    flashNotice('ok', 'Review removed.')
+                  } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to delete review') }
+                }}
+                className="text-xs text-red-600 hover:underline"
+              >
+                Delete
+              </button>
             </div>
           </div>
         ))}
@@ -1579,7 +1797,15 @@ export default function Admin({
 
   const OffersPage = () => (
     <div>
-      <SectionHeader title="Offers & Discount Codes" action="Create Offer" />
+      <SectionHeader
+        title="Offers & Discount Codes"
+        action="Create Offer"
+        onAction={() => {
+          setEditOffer(null)
+          setOfferForm({ code: '', title: '', discountType: 'PERCENTAGE', discountValue: '10', minOrder: '0', validity: '31 Dec 2026', active: true })
+          setShowOfferForm(true)
+        }}
+      />
       <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
         <table className="w-full">
           <TableHeader cols={['Code', 'Discount', 'Type', 'Min. Order', 'Times Used', 'Validity', 'Status', 'Actions']} />
@@ -1587,23 +1813,107 @@ export default function Admin({
             {offers.map(o => (
               <tr key={o.id} className="border-b border-stone-100 hover:bg-amber-50/30">
                 <td className="py-3 px-3 pl-5 font-mono text-sm font-bold" style={{ color: BRASS }}>{o.code}</td>
-                <td className="py-3 px-3 text-sm font-semibold text-stone-700">{o.discount}</td>
-                <td className="py-3 px-3 text-xs text-stone-500">{o.type}</td>
-                <td className="py-3 px-3 text-xs text-stone-600">₹{o.minOrder.toLocaleString()}</td>
-                <td className="py-3 px-3 text-sm text-stone-600">{o.used}</td>
-                <td className="py-3 px-3 text-xs text-stone-500">{o.validity}</td>
-                <td className="py-3 px-3"><StatusBadge status={o.status} /></td>
+                <td className="py-3 px-3 text-sm font-semibold text-stone-700">
+                  {String(o.discount_type || o.type || '').toUpperCase().includes('PERCENT')
+                    ? `${o.discount_value ?? o.discount ?? 0}%`
+                    : `₹${Number(o.discount_value ?? o.discount ?? 0).toLocaleString()}`}
+                </td>
+                <td className="py-3 px-3 text-xs text-stone-500">{o.discount_type || o.type || 'PERCENTAGE'}</td>
+                <td className="py-3 px-3 text-xs text-stone-600">₹{Number(o.min_order ?? o.minOrder ?? 0).toLocaleString()}</td>
+                <td className="py-3 px-3 text-sm text-stone-600">{o.used ?? 0}</td>
+                <td className="py-3 px-3 text-xs text-stone-500">{o.validity || 'No expiry'}</td>
+                <td className="py-3 px-3"><StatusBadge status={o.active === false ? 'Inactive' : (o.status || 'Active')} /></td>
                 <td className="py-3 px-3 pr-5">
                   <div className="flex gap-2">
-                    <button className="text-xs font-medium hover:underline" style={{ color: BRASS }}>Edit</button>
-                    <button className="text-xs text-red-600 hover:underline">Delete</button>
+                    <button
+                      onClick={() => {
+                        setEditOffer(o)
+                        setOfferForm({
+                          code: o.code || '',
+                          title: o.title || '',
+                          discountType: o.discount_type || 'PERCENTAGE',
+                          discountValue: String(o.discount_value ?? ''),
+                          minOrder: String(o.min_order ?? 0),
+                          validity: o.validity || '31 Dec 2026',
+                          active: o.active !== false,
+                        })
+                        setShowOfferForm(true)
+                      }}
+                      className="text-xs font-medium hover:underline"
+                      style={{ color: BRASS }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={async () => {
+                        try {
+                          const updated = await adminApi.offerStatus(Number(o.id), o.active === false ? 'ACTIVE' : 'INACTIVE')
+                          setOffers(Array.isArray(updated) ? updated : await adminApi.offers())
+                        } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update offer') }
+                      }}
+                      className="text-xs text-stone-500 hover:underline"
+                    >
+                      {o.active === false ? 'Enable' : 'Disable'}
+                    </button>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await adminApi.deleteOffer(Number(o.id))
+                          setOffers(prev => prev.filter(x => x.id !== o.id))
+                          flashNotice('ok', 'Offer deleted.')
+                        } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to delete offer') }
+                      }}
+                      className="text-xs text-red-600 hover:underline"
+                    >
+                      Delete
+                    </button>
                   </div>
                 </td>
               </tr>
             ))}
+            {offers.length === 0 && <tr><td colSpan={8} className="py-12 text-center text-sm text-stone-400">No offers configured yet.</td></tr>}
           </tbody>
         </table>
       </div>
+      {showOfferForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-stone-900/40" onClick={() => setShowOfferForm(false)} />
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-3">
+            <h3 className="font-bold text-stone-800">{editOffer ? 'Edit Offer' : 'Create Offer'}</h3>
+            <input placeholder="Coupon Code (e.g. FIRSTBUY)" value={offerForm.code} onChange={e => setOfferForm(f => ({ ...f, code: e.target.value.toUpperCase() }))} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+            <input placeholder="Title" value={offerForm.title} onChange={e => setOfferForm(f => ({ ...f, title: e.target.value }))} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+            <div className="grid grid-cols-2 gap-3">
+              <select value={offerForm.discountType} onChange={e => setOfferForm(f => ({ ...f, discountType: e.target.value }))} className="border border-stone-200 rounded-lg px-3 py-2 text-sm">
+                <option value="PERCENTAGE">Percentage (%)</option>
+                <option value="FLAT">Flat Amount (₹)</option>
+              </select>
+              <input type="number" placeholder="Discount value" value={offerForm.discountValue} onChange={e => setOfferForm(f => ({ ...f, discountValue: e.target.value }))} className="border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <input type="number" placeholder="Min. order (₹)" value={offerForm.minOrder} onChange={e => setOfferForm(f => ({ ...f, minOrder: e.target.value }))} className="border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+              <input placeholder="Validity" value={offerForm.validity} onChange={e => setOfferForm(f => ({ ...f, validity: e.target.value }))} className="border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+            </div>
+            <div className="flex gap-3 pt-2">
+              <button onClick={() => setShowOfferForm(false)} className="flex-1 py-2 text-sm border border-stone-300 rounded-lg text-stone-700">Cancel</button>
+              <button
+                onClick={async () => {
+                  try {
+                    const payload = { ...offerForm, discountValue: Number(offerForm.discountValue || 0), minOrder: Number(offerForm.minOrder || 0) }
+                    const rows = editOffer ? await adminApi.updateOffer(Number(editOffer.id), payload) : await adminApi.createOffer(payload)
+                    setOffers(Array.isArray(rows) ? rows : await adminApi.offers())
+                    setShowOfferForm(false)
+                    flashNotice('ok', editOffer ? 'Offer updated.' : 'Offer created.')
+                  } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to save offer') }
+                }}
+                className="flex-1 py-2 text-sm font-semibold text-white rounded-lg"
+                style={{ background: BRASS }}
+              >
+                Save Offer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 
@@ -1611,14 +1921,32 @@ export default function Admin({
 
   const NotificationsPage = () => (
     <div>
-      <SectionHeader title={`Notifications (${unreadCount} unread)`} />
+      <SectionHeader
+        title={`Notifications (${unreadCount} unread)`}
+        action={unreadCount > 0 ? 'Mark All Read' : undefined}
+        onAction={async () => {
+          await adminApi.notificationsReadAll().catch(() => {})
+          setNotifications(prev => prev.map(n => ({ ...n, read: true, read_flag: true })))
+        }}
+      />
       <div className="space-y-3">
+        {notifications.length === 0 && (
+          <div className="bg-white rounded-xl border border-stone-200 p-12 text-center text-sm text-stone-400">No notifications yet.</div>
+        )}
         {notifications.map(n => (
-          <div key={n.id} className={`flex items-start gap-4 p-4 rounded-xl border transition-colors ${n.read ? 'bg-white border-stone-200' : 'bg-amber-50/40 border-amber-200/60'}`}>
-            <span className="text-xl flex-shrink-0">{n.type}</span>
+          <div
+            key={n.id}
+            onClick={async () => {
+              if (n.read) return
+              await adminApi.notificationRead(Number(n.id)).catch(() => {})
+              setNotifications(prev => prev.map(x => x.id === n.id ? { ...x, read: true, read_flag: true } : x))
+            }}
+            className={`flex items-start gap-4 p-4 rounded-xl border transition-colors cursor-pointer ${n.read ? 'bg-white border-stone-200' : 'bg-amber-50/40 border-amber-200/60'}`}
+          >
+            <span className="text-xl flex-shrink-0">{n.type || '🔔'}</span>
             <div className="flex-1">
-              <p className={`text-sm ${n.read ? 'text-stone-600' : 'text-stone-800 font-medium'}`}>{n.msg}</p>
-              <p className="text-[10px] text-stone-400 mt-1">{n.time}</p>
+              <p className={`text-sm ${n.read ? 'text-stone-600' : 'text-stone-800 font-medium'}`}>{n.msg || n.message}</p>
+              <p className="text-[10px] text-stone-400 mt-1">{n.time || n.created_at}</p>
             </div>
             {!n.read && <div className="w-2 h-2 rounded-full bg-amber-500 mt-1 flex-shrink-0" />}
           </div>
@@ -1631,7 +1959,15 @@ export default function Admin({
 
   const AdminUsersPage = () => (
     <div>
-      <SectionHeader title="Admin Users & Roles" action="Add Admin" />
+      <SectionHeader
+        title="Admin Users & Roles"
+        action="Add Admin"
+        onAction={() => {
+          setEditAdminUser(null)
+          setAdminUserForm({ name: '', email: '', password: '', role: 'ADMIN' })
+          setShowAdminUserForm(true)
+        }}
+      />
       <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
         <table className="w-full">
           <TableHeader cols={['Admin', 'Email', 'Role', 'Last Login', 'Status', 'Actions']} />
@@ -1642,22 +1978,43 @@ export default function Admin({
                   <div className="flex items-center gap-2">
                     <div className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold" style={{ background: u.id === 1 ? BRASS : '#78716c' }}>{(u.name || u.email || 'A')[0]}</div>
                     <span className="text-sm font-medium text-stone-700">{u.name}</span>
-                    {u.id === 1 && <span className="text-[9px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded font-semibold">YOU</span>}
+                    {u.email === adminUser?.email && <span className="text-[9px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded font-semibold">YOU</span>}
                   </div>
                 </td>
                 <td className="py-3 px-3 text-xs text-stone-500">{u.email}</td>
                 <td className="py-3 px-3">
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded" style={{ background: u.role === 'Super Admin' ? '#fef3c7' : '#f5f5f4', color: u.role === 'Super Admin' ? BRASS : '#57534e' }}>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded" style={{ background: u.role === 'SUPER ADMIN' ? '#fef3c7' : '#f5f5f4', color: u.role === 'SUPER ADMIN' ? BRASS : '#57534e' }}>
                     {u.role}
                   </span>
                 </td>
                 <td className="py-3 px-3 text-xs text-stone-500">{u.lastLogin}</td>
                 <td className="py-3 px-3"><StatusBadge status={u.status} /></td>
                 <td className="py-3 px-3 pr-5">
-                  {u.id !== 1 && (
+                  {u.email !== adminUser?.email && (
                     <div className="flex gap-2">
-                      <button className="text-xs hover:underline" style={{ color: BRASS }}>Edit</button>
-                      <button className="text-xs text-red-600 hover:underline">Remove</button>
+                      <button
+                        onClick={() => {
+                          setEditAdminUser(u)
+                          setAdminUserForm({ name: u.name || '', email: u.email || '', password: '', role: String(u.role || 'ADMIN').replaceAll(' ', '_') })
+                          setShowAdminUserForm(true)
+                        }}
+                        className="text-xs hover:underline"
+                        style={{ color: BRASS }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        onClick={async () => {
+                          try {
+                            await adminApi.deleteUser(Number(u.id))
+                            setAdminUsers(prev => prev.filter(x => x.id !== u.id))
+                            flashNotice('ok', 'User removed.')
+                          } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to remove user') }
+                        }}
+                        className="text-xs text-red-600 hover:underline"
+                      >
+                        Remove
+                      </button>
                     </div>
                   )}
                 </td>
@@ -1666,6 +2023,54 @@ export default function Admin({
           </tbody>
         </table>
       </div>
+      {showAdminUserForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-stone-900/40" onClick={() => setShowAdminUserForm(false)} />
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-3">
+            <h3 className="font-bold text-stone-800">{editAdminUser ? 'Edit User' : 'Add Admin User'}</h3>
+            <input placeholder="Full Name" value={adminUserForm.name} onChange={e => setAdminUserForm(f => ({ ...f, name: e.target.value }))} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+            <input type="email" placeholder="Email" value={adminUserForm.email} onChange={e => setAdminUserForm(f => ({ ...f, email: e.target.value }))} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+            {!editAdminUser && (
+              <input type="password" placeholder="Initial Password" value={adminUserForm.password} onChange={e => setAdminUserForm(f => ({ ...f, password: e.target.value }))} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm" />
+            )}
+            <select value={adminUserForm.role} onChange={e => setAdminUserForm(f => ({ ...f, role: e.target.value }))} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm">
+              <option value="SUPER_ADMIN">Super Admin</option>
+              <option value="ADMIN">Admin</option>
+              <option value="STAFF">Staff</option>
+              <option value="CUSTOMER">Customer</option>
+            </select>
+            <div className="flex gap-3 pt-2">
+              <button onClick={() => setShowAdminUserForm(false)} className="flex-1 py-2 text-sm border border-stone-300 rounded-lg text-stone-700">Cancel</button>
+              <button
+                onClick={async () => {
+                  try {
+                    const rows = editAdminUser
+                      ? await adminApi.updateUser(Number(editAdminUser.id), adminUserForm)
+                      : await adminApi.createUser(adminUserForm)
+                    if (Array.isArray(rows)) {
+                      setAdminUsers(rows.map((u: any) => ({
+                        ...u,
+                        id: Number(u.id ?? 0),
+                        name: String(u.name ?? u.email ?? ''),
+                        email: String(u.email ?? ''),
+                        role: String(u.role ?? 'STAFF').replaceAll('_', ' '),
+                        lastLogin: String(u.last_login_at ?? '—'),
+                        status: String(u.status ?? 'Active'),
+                      })))
+                    }
+                    setShowAdminUserForm(false)
+                    flashNotice('ok', editAdminUser ? 'User updated.' : 'User created.')
+                  } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to save user') }
+                }}
+                className="flex-1 py-2 text-sm font-semibold text-white rounded-lg"
+                style={{ background: BRASS }}
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Roles legend */}
       <div className="mt-6 bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
@@ -1695,33 +2100,97 @@ export default function Admin({
       <SectionHeader title="Settings" />
       <div className="grid md:grid-cols-2 gap-5">
         {[
-          { title: 'Store Information', fields: [{ label: 'Store Name', value: 'MRT Metal Mart' }, { label: 'GST Number', value: '27AAFCM1234A1Z5' }, { label: 'Contact Email', value: 'orders@mrtmetalmart.in' }, { label: 'Contact Phone', value: '+91 98765 43210' }] },
-          { title: 'Shipping Settings', fields: [{ label: 'Free Shipping Threshold (₹)', value: '2000' }, { label: 'Standard Shipping Rate (₹)', value: '120' }, { label: 'Express Shipping Rate (₹)', value: '299' }, { label: 'Estimated Delivery Days', value: '5-7' }] },
+          {
+            title: 'Store Information',
+            fields: [
+              { label: 'Store Name', key: 'storeName' },
+              { label: 'GST Number', key: 'gstNumber' },
+              { label: 'Contact Email', key: 'contactEmail' },
+              { label: 'Contact Phone', key: 'contactPhone' },
+            ],
+          },
+          {
+            title: 'Shipping Settings',
+            fields: [
+              { label: 'Free Shipping Threshold (₹)', key: 'freeShippingThreshold' },
+              { label: 'Standard Shipping Rate (₹)', key: 'standardShippingRate' },
+              { label: 'Express Shipping Rate (₹)', key: 'expressShippingRate' },
+              { label: 'Estimated Delivery Days', key: 'estimatedDeliveryDays' },
+            ],
+          },
         ].map(section => (
           <div key={section.title} className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
             <h3 className="text-sm font-semibold text-stone-700 mb-4">{section.title}</h3>
             <div className="space-y-3">
               {section.fields.map(f => (
-                <div key={f.label}>
+                <div key={f.key}>
                   <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-400 mb-1">{f.label}</label>
-                  <input type="text" defaultValue={f.value} className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600" />
+                  <input
+                    type="text"
+                    value={settingsMap[f.key] ?? ''}
+                    onChange={e => setSettingsMap(prev => ({ ...prev, [f.key]: e.target.value }))}
+                    className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600"
+                  />
                 </div>
               ))}
             </div>
-            <button className="mt-4 px-4 py-2 text-xs font-semibold text-white rounded-lg" style={{ background: BRASS }}>Save Changes</button>
+            <button
+              onClick={async () => {
+                try {
+                  const payload: Record<string, string> = {}
+                  section.fields.forEach(f => { payload[f.key] = settingsMap[f.key] ?? '' })
+                  await adminApi.updateSettings(payload)
+                  flashNotice('ok', `${section.title} saved to MongoDB.`)
+                } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to save settings') }
+              }}
+              className="mt-4 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+              style={{ background: BRASS }}
+            >
+              Save Changes
+            </button>
           </div>
         ))}
         <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
           <h3 className="text-sm font-semibold text-stone-700 mb-4">Security Settings</h3>
           <div className="space-y-3">
-            {[{ label: 'Current Password', type: 'password' }, { label: 'New Password', type: 'password' }, { label: 'Confirm New Password', type: 'password' }].map(f => (
-              <div key={f.label}>
+            {[
+              { label: 'Current Password', key: 'currentPassword' },
+              { label: 'New Password', key: 'newPassword' },
+              { label: 'Confirm New Password', key: 'confirmPassword' },
+            ].map(f => (
+              <div key={f.key}>
                 <label className="block text-[10px] font-semibold uppercase tracking-widest text-stone-400 mb-1">{f.label}</label>
-                <input type={f.type} placeholder="••••••••" className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600" />
+                <input
+                  type="password"
+                  placeholder="••••••••"
+                  value={pwForm[f.key as keyof typeof pwForm]}
+                  onChange={e => setPwForm(prev => ({ ...prev, [f.key]: e.target.value }))}
+                  className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-amber-600"
+                />
               </div>
             ))}
           </div>
-          <button className="mt-4 px-4 py-2 text-xs font-semibold text-white rounded-lg" style={{ background: BRASS }}>Update Password</button>
+          <button
+            onClick={async () => {
+              if (!pwForm.newPassword || pwForm.newPassword.length < 6) {
+                flashNotice('err', 'New password must be at least 6 characters.')
+                return
+              }
+              if (pwForm.newPassword !== pwForm.confirmPassword) {
+                flashNotice('err', 'New password and confirmation do not match.')
+                return
+              }
+              try {
+                await adminApi.updatePassword({ currentPassword: pwForm.currentPassword, newPassword: pwForm.newPassword })
+                setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' })
+                flashNotice('ok', 'Admin password updated in MongoDB.')
+              } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update password') }
+            }}
+            className="mt-4 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+            style={{ background: BRASS }}
+          >
+            Update Password
+          </button>
         </div>
         <div className="bg-white rounded-xl border border-stone-200 p-5 shadow-sm">
           <h3 className="text-sm font-semibold text-stone-700 mb-4">Notifications</h3>
@@ -1745,7 +2214,7 @@ export default function Admin({
 
   const InventoryPage = () => (
     <div>
-      <SectionHeader title="Inventory Management" action="Update Stock" />
+      <SectionHeader title="Inventory Management" />
       <div className="grid grid-cols-3 gap-4 mb-6">
         <StatCard icon="📦" label="Total SKUs" value={String(products.length)} color="brass" />
         <StatCard icon="⚠️" label="Low Stock" value={String(products.filter(p => p.stock > 0 && p.stock <= 10).length)} sub="Below or equal to 10 units" color="amber" />
@@ -1771,7 +2240,13 @@ export default function Admin({
                   </td>
                   <td className="py-2.5 px-3 text-[10px] text-stone-400">—</td>
                   <td className="py-2.5 px-3 pr-5">
-                    <button className="text-xs font-medium hover:underline" style={{ color: BRASS }}>Update</button>
+                    <button
+                      onClick={() => { setStockEditProduct(p); setStockEditValue(String(p.stock)) }}
+                      className="text-xs font-medium hover:underline"
+                      style={{ color: BRASS }}
+                    >
+                      Update
+                    </button>
                   </td>
                 </tr>
               )
@@ -1779,6 +2254,40 @@ export default function Admin({
           </tbody>
         </table>
       </div>
+      {stockEditProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-stone-900/40" onClick={() => setStockEditProduct(null)} />
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 space-y-4">
+            <h3 className="font-bold text-stone-800">Update Stock</h3>
+            <p className="text-xs text-stone-500">{stockEditProduct.name}</p>
+            <input
+              type="number"
+              min="0"
+              value={stockEditValue}
+              onChange={e => setStockEditValue(e.target.value)}
+              className="w-full border border-stone-200 rounded-lg px-3 py-2 text-sm"
+            />
+            <div className="flex gap-3">
+              <button onClick={() => setStockEditProduct(null)} className="flex-1 py-2 text-sm border border-stone-300 rounded-lg text-stone-700">Cancel</button>
+              <button
+                onClick={async () => {
+                  const qty = Math.max(0, Number(stockEditValue || 0))
+                  try {
+                    await adminApi.updateInventory(stockEditProduct.id, { stock: qty })
+                    setProducts(prev => prev.map(x => x.id === stockEditProduct.id ? { ...x, stock: qty } : x))
+                    setStockEditProduct(null)
+                    flashNotice('ok', `Stock updated for ${stockEditProduct.name}.`)
+                  } catch (e) { flashNotice('err', e instanceof Error ? e.message : 'Failed to update stock') }
+                }}
+                className="flex-1 py-2 text-sm font-semibold text-white rounded-lg"
+                style={{ background: BRASS }}
+              >
+                Save Stock
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 
@@ -1907,6 +2416,7 @@ export default function Admin({
               <option value="">All statuses</option>
               <option value="Draft">Draft</option>
               <option value="Sent">Sent</option>
+              <option value="Renegotiation Requested">Renegotiation Requested</option>
               <option value="Accepted">Accepted</option>
               <option value="Rejected">Rejected</option>
               <option value="Expired">Expired</option>
@@ -2200,10 +2710,12 @@ export default function Admin({
           </button>
           {sidebarOpen && (
             <div className="mt-2 flex items-center gap-2 px-2">
-              <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[10px] font-bold" style={{ background: BRASS }}>S</div>
+              <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[10px] font-bold" style={{ background: BRASS }}>
+                {(adminUser?.name || adminUser?.email || 'A')[0].toUpperCase()}
+              </div>
               <div>
-                <p className="text-[11px] text-stone-300 font-medium leading-none">Suresh Kumar</p>
-                <p className="text-[9px] text-stone-500 mt-0.5">Super Admin</p>
+                <p className="text-[11px] text-stone-300 font-medium leading-none">{adminUser?.name || 'MRT Admin'}</p>
+                <p className="text-[9px] text-stone-500 mt-0.5">{(adminUser?.role || 'SUPER_ADMIN').replaceAll('_', ' ')}</p>
               </div>
             </div>
           )}
@@ -2224,11 +2736,23 @@ export default function Admin({
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
+            {dbHealth && (
+              <span
+                className={`hidden md:inline-flex items-center gap-1.5 text-[10px] font-semibold px-2.5 py-1 rounded-full border ${
+                  dbHealth.mongodb === 'CONNECTED'
+                    ? 'bg-green-50 border-green-200 text-green-700'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${dbHealth.mongodb === 'CONNECTED' ? 'bg-green-500' : 'bg-red-500'}`} />
+                MongoDB: {dbHealth.database || dbHealth.mongodb}
+              </span>
+            )}
             <div className="hidden sm:flex items-center gap-2 bg-stone-50 border border-stone-200 rounded-lg px-3 py-2">
               <svg className="w-3.5 h-3.5 text-stone-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
               <input placeholder="Quick search…" className="bg-transparent text-xs outline-none w-32 text-stone-600" />
             </div>
-            <button className="relative p-2 text-stone-500 hover:text-stone-700">
+            <button onClick={() => setPage('notifications')} className="relative p-2 text-stone-500 hover:text-stone-700">
               <svg className="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
               {unreadCount > 0 && <span className="absolute top-1 right-1 w-3.5 h-3.5 bg-red-500 text-white text-[8px] font-bold rounded-full flex items-center justify-center">{unreadCount}</span>}
             </button>
@@ -2240,6 +2764,12 @@ export default function Admin({
 
         {/* Page content */}
         <main className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-4 lg:p-6">
+          {adminNotice && (
+            <div className={`mb-4 px-4 py-2.5 rounded-lg border text-xs flex items-center justify-between ${adminNotice.type === 'ok' ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-700'}`}>
+              <span>{adminNotice.text}</span>
+              <button onClick={() => setAdminNotice(null)} className="ml-3 opacity-60 hover:opacity-100">✕</button>
+            </div>
+          )}
           {renderAdminPage()}
         </main>
       </div>

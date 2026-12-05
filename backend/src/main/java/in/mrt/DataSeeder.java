@@ -20,6 +20,8 @@ public class DataSeeder {
     @Bean
     CommandLineRunner seed(MongoTemplate mongo) {
         return args -> {
+            mongo.getDb().runCommand(new Document("ping", 1));
+            System.out.println("[MRT Backend] Connected to MongoDB database: " + mongo.getDb().getName());
             if (mongo.count(new Query(), "store_config") == 0) {
                 Document cfg = new Document("_id", "default")
                         .append("storeName", "MRT Metal Mart")

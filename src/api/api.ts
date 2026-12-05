@@ -107,6 +107,9 @@ export const quotationApi = {
   list: () => get<any[]>("/quotations"),
   get: (id: number) => get<any>(`/quotations/${id}`),
   accept: (id: number) => post<any>(`/quotations/${id}/accept`),
+  renegotiate: (id: number, payload: { proposedAmount?: number; message: string }) =>
+    post<any>(`/quotations/${id}/renegotiate`, payload),
+  reject: (id: number, reason?: string) => post<any>(`/quotations/${id}/reject`, { reason }),
 }
 
 export const reviewApi = {
@@ -261,4 +264,10 @@ export const cmsApi = {
 
 export const storeApi = {
   config: () => get<any>("/store/config"),
+  health: () => get<{ status: string; mongodb: string; database: string; timestamp?: string }>("/health"),
+}
+
+export const offerApi = {
+  validate: (code: string, subtotal: number) =>
+    post<{ valid: boolean; code: string; title: string; discountType: string; discountValue: number; discountAmount: number }>("/offers/validate", { code, subtotal }),
 }

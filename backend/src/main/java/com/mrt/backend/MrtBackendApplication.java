@@ -159,7 +159,7 @@ public class MrtBackendApplication {
     }
 
     @Bean
-    CorsFilter corsFilter(@Value("${mrt.cors-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://localhost:8443}") String origins) {
+    CorsFilter corsFilter(@Value("${mrt.cors-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://localhost:8443,http://127.0.0.1:8443,http://localhost:3000,http://127.0.0.1:3000}") String origins) {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(Arrays.stream(origins.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList());
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
@@ -354,9 +354,8 @@ class MrtController {
         return docs.stream().map(d -> {
             Map<String, Object> m = toCleanMap(d);
             Object cid = m.get("category_id");
-            if (cid instanceof Number n) {
-                m.put("category", catNames.get(n.longValue()));
-            }
+            String resolved = cid instanceof Number n ? catNames.get(n.longValue()) : null;
+            m.put("category", resolved != null ? resolved : m.get("category_name"));
             return m;
         }).toList();
     }
@@ -364,7 +363,8 @@ class MrtController {
     private Map<String, Object> enrichProduct(Document d) {
         if (d == null) return null;
         Map<String, Object> m = toCleanMap(d);
-        m.put("category", categoryName(m.get("category_id")));
+        String resolved = categoryName(m.get("category_id"));
+        m.put("category", resolved != null ? resolved : m.get("category_name"));
         return m;
     }
 
@@ -373,8 +373,134 @@ class MrtController {
     }
 
     private double toDouble(Object v) {
-        if (v == null) return 0.0;
+        if (v == null || String.valueOf(v).isBlank()) return 0.0;
         return Double.parseDouble(String.valueOf(v));
+    }
+
+    private void recordActivity(String user, String action, String type) {
+        try {
+            long id = nextSeq("activity_log");
+            String now = Instant.now().toString();
+            mongo.save(new Document("_id", id).append("id", id)
+                    .append("user", user != null ? user : "System")
+                    .append("action", action)
+                    .append("type", type != null ? type : "update")
+                    .append("time", now)
+                    .append("created_at", now), "activity_log");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void createNotification(Long userId, String type, String message) {
+        createRichNotification(userId, "ADMIN", type, null, message, Map.of());
+    }
+
+    private void createRichNotification(Long userId, String audience, String type, String title, String message, Map<String, Object> extra) {
+        try {
+            long id = nextSeq("notifications");
+            String now = Instant.now().toString();
+            Document doc = new Document("_id", id).append("id", id)
+                    .append("user_id", userId)
+                    .append("audience", audience != null ? audience : "ADMIN")
+                    .append("type", type != null ? type : "🔔")
+                    .append("title", title)
+                    .append("message", message)
+                    .append("msg", message)
+                    .append("read_flag", false)
+                    .append("read", false)
+                    .append("time", now)
+                    .append("created_at", now);
+            if (extra != null) {
+                extra.forEach((k, v) -> {
+                    if (v != null) doc.put(k, v);
+                });
+            }
+            mongo.save(doc, "notifications");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Long resolveUserIdByEmail(Object emailObj) {
+        if (emailObj == null) return null;
+        String email = String.valueOf(emailObj).trim().toLowerCase(Locale.ROOT);
+        if (email.isEmpty()) return null;
+        Document user = mongo.findOne(
+                Query.query(Criteria.where("email").regex("^" + java.util.regex.Pattern.quote(email) + "$", "i")),
+                Document.class,
+                "users"
+        );
+        return (user != null && user.get("id") instanceof Number n) ? n.longValue() : null;
+    }
+
+    private Map<String, Object> enrichQuotation(Document q) {
+        if (q == null) return null;
+        Map<String, Object> m = toCleanMap(q);
+        Object coId = m.get("custom_order_id");
+        if (coId instanceof Number n) {
+            Document co = mongo.findOne(Query.query(Criteria.where("id").is(n.longValue())), Document.class, "custom_orders");
+            if (co != null) {
+                m.putIfAbsent("product", co.get("product"));
+                m.putIfAbsent("quantity", co.get("quantity"));
+                m.putIfAbsent("customer_name", co.get("name"));
+                m.putIfAbsent("customer_email", co.get("email"));
+                m.put("custom_order_details", co.get("details"));
+                m.put("custom_order_status", co.get("status"));
+            }
+        }
+        return m;
+    }
+
+    private boolean ownsQuotation(Document q, Long userId, String userEmail) {
+        if (q == null || userId == null) return false;
+        if (q.get("user_id") instanceof Number n && n.longValue() == userId) return true;
+        String qEmail = q.getString("customer_email");
+        if (qEmail != null && userEmail != null && qEmail.equalsIgnoreCase(userEmail)) return true;
+        if (q.get("custom_order_id") instanceof Number coId) {
+            Document co = mongo.findOne(Query.query(Criteria.where("id").is(coId.longValue())), Document.class, "custom_orders");
+            if (co != null) {
+                if (co.get("user_id") instanceof Number n && n.longValue() == userId) return true;
+                String coEmail = co.getString("email");
+                if (coEmail != null && userEmail != null && coEmail.equalsIgnoreCase(userEmail)) return true;
+            }
+        }
+        return false;
+    }
+
+    private void recomputeProductRating(long productId) {
+        List<Document> approved = mongo.find(
+                Query.query(Criteria.where("product_id").is(productId).and("status").is("APPROVED")),
+                Document.class,
+                "reviews"
+        );
+        double avg = approved.isEmpty() ? 0.0 : approved.stream()
+                .mapToDouble(r -> toDouble(r.get("rating"))).average().orElse(0.0);
+        double rounded = Math.round(avg * 10.0) / 10.0;
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(productId)),
+                new Update().set("rating", rounded).set("review_count", approved.size()),
+                "products"
+        );
+    }
+
+    // ─── Health & MongoDB Status ──────────────────────────────────────────────
+
+    @GetMapping("/health")
+    ResponseEntity<Map<String, Object>> health() {
+        try {
+            mongo.getDb().runCommand(new Document("ping", 1));
+            return ResponseEntity.ok(ok(Map.of(
+                    "status", "UP",
+                    "mongodb", "CONNECTED",
+                    "database", mongo.getDb().getName(),
+                    "timestamp", Instant.now().toString()
+            )));
+        } catch (Exception ex) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "success", false,
+                    "message", "MongoDB connection failed: " + ex.getMessage(),
+                    "data", Map.of("status", "DOWN", "mongodb", "DISCONNECTED")
+            ));
+        }
     }
 
     // ─── Store Config ─────────────────────────────────────────────────────────
@@ -603,13 +729,54 @@ class MrtController {
         return u == null ? fail("Not authenticated") : ok(sanitizeUser(u));
     }
 
+    @PostMapping("/auth/forgot-password")
+    Map<String, Object> forgotPassword(@RequestBody Map<String, Object> b) {
+        String email = String.valueOf(b.getOrDefault("email", "")).trim().toLowerCase(Locale.ROOT);
+        if (email.isBlank()) return fail("Email address is required");
+        Document u = mongo.findOne(Query.query(Criteria.where("email").is(email)), Document.class, "users");
+        if (u != null) {
+            String token = UUID.randomUUID().toString();
+            mongo.save(new Document("_id", token)
+                    .append("token", token)
+                    .append("user_id", u.get("id"))
+                    .append("email", email)
+                    .append("created_at", Instant.now().toString())
+                    .append("used", false), "password_resets");
+        }
+        return ok(Map.of("sent", true, "message", "If an account exists for this email, password reset instructions have been generated."));
+    }
+
+    @PostMapping("/auth/reset-password")
+    Map<String, Object> resetPassword(@RequestBody Map<String, Object> b) {
+        String token = String.valueOf(b.getOrDefault("token", "")).trim();
+        String password = String.valueOf(b.getOrDefault("password", ""));
+        if (token.isBlank() || password.length() < 6) {
+            return fail("Valid reset token and a password of at least 6 characters are required");
+        }
+        Document reset = mongo.findOne(Query.query(Criteria.where("token").is(token).and("used").ne(true)), Document.class, "password_resets");
+        if (reset == null) return fail("Invalid or expired reset token");
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(reset.get("user_id"))),
+                new Update().set("password_hash", enc.encode(password)).set("updated_at", Instant.now().toString()),
+                "users"
+        );
+        mongo.updateFirst(Query.query(Criteria.where("token").is(token)), new Update().set("used", true), "password_resets");
+        return ok(Map.of("reset", true));
+    }
+
     // ─── Storefront ───────────────────────────────────────────────────────────
 
     @GetMapping("/products")
-    Map<String, Object> products(@RequestParam(required = false) String search) {
+    Map<String, Object> products(
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) Long categoryId
+    ) {
         Criteria c = Criteria.where("status").is("ACTIVE");
         if (search != null && !search.isBlank()) {
-            c = c.and("name").regex(search.trim(), "i");
+            c = c.and("name").regex(java.util.regex.Pattern.quote(search.trim()), "i");
+        }
+        if (categoryId != null) {
+            c = c.and("category_id").is(categoryId);
         }
         Query q = Query.query(c).with(Sort.by(Sort.Order.desc("featured"), Sort.Order.desc("id")));
         return ok(enrichProducts(mongo.find(q, Document.class, "products")));
@@ -735,10 +902,15 @@ class MrtController {
             Map<String, Object> m = toCleanMap(ci);
             Document p = mongo.findOne(Query.query(Criteria.where("id").is(ci.get("product_id"))), Document.class, "products");
             if (p != null) {
+                Map<String, Object> enrichedProduct = enrichProduct(p);
+                m.put("product", enrichedProduct);
                 m.put("name", p.get("name"));
                 m.put("price", p.get("price"));
                 m.put("image_url", p.get("image_url"));
                 m.put("stock", p.get("stock"));
+                m.put("category", enrichedProduct.get("category"));
+                m.put("material", p.get("material"));
+                m.put("weight", p.get("weight"));
             }
             return m;
         }).toList();
@@ -835,19 +1007,90 @@ class MrtController {
     @PostMapping("/custom-orders")
     Map<String, Object> custom(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
         Long u = auth(h);
+        if (u == null) {
+            u = resolveUserIdByEmail(b.get("email"));
+        }
         long id = nextSeq("custom_orders");
+        Object qtyVal = b.containsKey("quantity") ? b.get("quantity") : b.get("qty");
         Document doc = new Document("_id", id).append("id", id)
                 .append("user_id", u)
                 .append("name", b.get("name"))
                 .append("email", b.get("email"))
                 .append("phone", b.get("phone"))
                 .append("product", b.get("product"))
-                .append("quantity", b.get("qty"))
+                .append("quantity", qtyVal)
                 .append("details", b.get("details"))
                 .append("status", "New")
+                .append("messages", List.of())
                 .append("created_at", Instant.now().toString());
         mongo.save(doc, "custom_orders");
-        return ok("Custom order submitted");
+        createRichNotification(u, "ADMIN", "✉️", "New Custom / Bulk Order Request",
+                "New custom order request #" + id + " from " + b.getOrDefault("name", "Customer") + " for " + b.getOrDefault("product", "custom brassware"),
+                Map.of("custom_order_id", id));
+        recordActivity(String.valueOf(b.getOrDefault("name", "Customer")), "Submitted custom order request #" + id, "add");
+        return ok(toCleanMap(doc));
+    }
+
+    @GetMapping("/custom-orders")
+    Map<String, Object> listCustomOrders(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        Query q = Query.query(Criteria.where("user_id").is(u)).with(Sort.by(Sort.Order.desc("created_at")));
+        return ok(toCleanList(mongo.find(q, Document.class, "custom_orders")));
+    }
+
+    @GetMapping("/custom-orders/{id}")
+    Map<String, Object> getCustomOrder(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(toCleanMap(mongo.findOne(Query.query(Criteria.where("id").is(id).and("user_id").is(u)), Document.class, "custom_orders")));
+    }
+
+    @PostMapping("/custom-orders/{id}/messages")
+    Map<String, Object> addCustomOrderMessage(
+            @RequestHeader(value = "Authorization", required = false) String h,
+            @PathVariable long id,
+            @RequestBody Map<String, Object> b
+    ) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        Document msg = new Document("user_id", u)
+                .append("message", b.get("message"))
+                .append("created_at", Instant.now().toString());
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(id).and("user_id").is(u)),
+                new Update().push("messages", msg),
+                "custom_orders"
+        );
+        return getCustomOrder(h, id);
+    }
+
+    @PostMapping("/offers/validate")
+    Map<String, Object> validateOffer(@RequestBody Map<String, Object> b) {
+        String code = String.valueOf(b.getOrDefault("code", "")).trim();
+        double subtotal = toDouble(b.get("subtotal"));
+        if (code.isBlank()) return fail("Coupon code is required");
+        Document offer = mongo.findOne(
+                Query.query(Criteria.where("code").regex("^" + java.util.regex.Pattern.quote(code) + "$", "i").and("active").is(true)),
+                Document.class,
+                "offers"
+        );
+        if (offer == null) return fail("Invalid or expired coupon code");
+        double minOrder = toDouble(offer.get("min_order"));
+        if (minOrder > 0 && subtotal < minOrder) {
+            return fail("Minimum order of ₹" + Math.round(minOrder) + " required for this coupon");
+        }
+        String dtype = String.valueOf(offer.getOrDefault("discount_type", "PERCENTAGE")).toUpperCase(Locale.ROOT);
+        double dval = toDouble(offer.get("discount_value"));
+        double discountAmount = dtype.contains("PERCENT") ? Math.round((subtotal * dval) / 100.0) : Math.min(subtotal, dval);
+        return ok(Map.of(
+                "valid", true,
+                "code", offer.getString("code"),
+                "title", offer.getOrDefault("title", offer.getString("code")),
+                "discountType", dtype,
+                "discountValue", dval,
+                "discountAmount", discountAmount
+        ));
     }
 
     @GetMapping("/orders")
@@ -869,18 +1112,49 @@ class MrtController {
     Map<String, Object> createOrder(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
+        Document userDoc = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        String customerName = userDoc != null ? String.valueOf(sanitizeUser(userDoc).get("name")) : "Customer";
         long id = nextSeq("orders");
         String no = "MRT-" + System.currentTimeMillis();
+        Object itemsObj = b.getOrDefault("items", List.of());
+        String shippingAddress = b.get("shippingAddress") != null ? String.valueOf(b.get("shippingAddress")) : "";
+        String city = b.get("city") != null ? String.valueOf(b.get("city")) : "";
         Document doc = new Document("_id", id).append("id", id)
                 .append("user_id", u)
+                .append("customer", customerName)
+                .append("city", city)
                 .append("order_number", no)
                 .append("status", "Processing")
                 .append("payment_status", "Pending")
                 .append("total", toDouble(b.getOrDefault("total", 0)))
-                .append("shipping_address", b.get("shippingAddress"))
-                .append("items", b.getOrDefault("items", List.of()))
+                .append("coupon_code", b.get("couponCode"))
+                .append("discount", toDouble(b.get("discount")))
+                .append("shipping_address", shippingAddress)
+                .append("items", itemsObj)
                 .append("created_at", Instant.now().toString());
         mongo.save(doc, "orders");
+        if (itemsObj instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry instanceof Map<?, ?> itemMap && itemMap.get("productId") != null) {
+                    long pid = toLong(itemMap.get("productId"));
+                    int qty = Integer.parseInt(String.valueOf(itemMap.get("quantity") != null ? itemMap.get("quantity") : 1));
+                    Document prod = mongo.findOne(Query.query(Criteria.where("id").is(pid)), Document.class, "products");
+                    if (prod != null) {
+                        int cur = prod.get("stock") instanceof Number n ? n.intValue() : 0;
+                        mongo.updateFirst(Query.query(Criteria.where("id").is(pid)), new Update().set("stock", Math.max(0, cur - qty)), "products");
+                    }
+                }
+            }
+        }
+        if (b.get("couponCode") != null && !String.valueOf(b.get("couponCode")).isBlank()) {
+            mongo.updateFirst(
+                    Query.query(Criteria.where("code").regex("^" + java.util.regex.Pattern.quote(String.valueOf(b.get("couponCode")).trim()) + "$", "i")),
+                    new Update().inc("used", 1),
+                    "offers"
+            );
+        }
+        createNotification(u, "📦", "New order " + no + " placed by " + customerName + " (₹" + Math.round(toDouble(b.getOrDefault("total", 0))) + ")");
+        recordActivity(customerName, "Placed order " + no, "add");
         return ok(toCleanMap(doc));
     }
 
@@ -916,6 +1190,14 @@ class MrtController {
     @PostMapping("/payments/verify")
     Map<String, Object> paymentVerify(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
         if (auth(h) == null) return fail("Authentication required");
+        if (b.get("orderId") != null) {
+            long orderId = toLong(b.get("orderId"));
+            mongo.updateFirst(
+                    Query.query(Criteria.where("id").is(orderId)),
+                    new Update().set("payment_status", "Paid").set("payment_id", b.get("paymentId")),
+                    "orders"
+            );
+        }
         return ok(Map.of("verified", true));
     }
 
@@ -943,16 +1225,19 @@ class MrtController {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
         long id = nextSeq("reviews");
+        long productId = toLong(b.get("productId"));
+        Object body = b.containsKey("body") ? b.get("body") : b.get("comment");
         Document doc = new Document("_id", id).append("id", id)
                 .append("user_id", u)
-                .append("product_id", toLong(b.get("productId")))
-                .append("rating", b.get("rating"))
+                .append("product_id", productId)
+                .append("rating", b.getOrDefault("rating", 5))
                 .append("title", b.get("title"))
-                .append("body", b.get("body"))
-                .append("status", "PENDING")
+                .append("body", body)
+                .append("status", "APPROVED")
                 .append("created_at", Instant.now().toString());
         mongo.save(doc, "reviews");
-        return ok("Review submitted");
+        recomputeProductRating(productId);
+        return ok(toCleanMap(doc));
     }
 
     @GetMapping("/user/profile")
@@ -976,19 +1261,135 @@ class MrtController {
         return profile(h);
     }
 
+    @PutMapping("/user/password")
+    Map<String, Object> userPasswordUpdate(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        Document user = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        if (user == null) return fail("User not found");
+        String current = b.get("currentPassword") != null ? String.valueOf(b.get("currentPassword")) : "";
+        String next = String.valueOf(b.getOrDefault("newPassword", ""));
+        if (next.length() < 6) return fail("New password must be at least 6 characters");
+        if (!current.isEmpty() && !enc.matches(current, String.valueOf(user.get("password_hash")))) {
+            return fail("Current password is incorrect");
+        }
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(u)),
+                new Update().set("password_hash", enc.encode(next)).set("updated_at", Instant.now().toString()),
+                "users"
+        );
+        return ok("Password updated");
+    }
+
+    @GetMapping("/user/addresses")
+    Map<String, Object> listAddresses(@RequestHeader(value = "Authorization", required = false) String h) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        Query q = Query.query(Criteria.where("user_id").is(u)).with(Sort.by(Sort.Order.desc("is_default"), Sort.Order.desc("id")));
+        return ok(toCleanList(mongo.find(q, Document.class, "user_addresses")));
+    }
+
+    @GetMapping("/user/addresses/{id}")
+    Map<String, Object> getAddress(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        return ok(toCleanMap(mongo.findOne(Query.query(Criteria.where("id").is(id).and("user_id").is(u)), Document.class, "user_addresses")));
+    }
+
+    @PostMapping("/user/addresses")
+    Map<String, Object> createAddress(@RequestHeader(value = "Authorization", required = false) String h, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        long id = nextSeq("user_addresses");
+        boolean isDefault = Boolean.parseBoolean(String.valueOf(b.getOrDefault("isDefault", false)));
+        if (isDefault) {
+            mongo.updateMulti(Query.query(Criteria.where("user_id").is(u)), new Update().set("is_default", false), "user_addresses");
+        }
+        Document doc = new Document("_id", id).append("id", id)
+                .append("user_id", u)
+                .append("label", b.getOrDefault("label", "Home"))
+                .append("full_name", b.get("fullName"))
+                .append("phone", b.get("phone"))
+                .append("line1", b.get("line1"))
+                .append("line2", b.get("line2"))
+                .append("city", b.get("city"))
+                .append("state", b.get("state"))
+                .append("postal_code", b.get("postalCode"))
+                .append("is_default", isDefault)
+                .append("created_at", Instant.now().toString());
+        mongo.save(doc, "user_addresses");
+        return listAddresses(h);
+    }
+
+    @PutMapping("/user/addresses/{id}")
+    Map<String, Object> updateAddress(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id, @RequestBody Map<String, Object> b) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        boolean isDefault = Boolean.parseBoolean(String.valueOf(b.getOrDefault("isDefault", false)));
+        if (isDefault) {
+            mongo.updateMulti(Query.query(Criteria.where("user_id").is(u)), new Update().set("is_default", false), "user_addresses");
+        }
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(id).and("user_id").is(u)),
+                new Update()
+                        .set("label", b.getOrDefault("label", "Home"))
+                        .set("full_name", b.get("fullName"))
+                        .set("phone", b.get("phone"))
+                        .set("line1", b.get("line1"))
+                        .set("line2", b.get("line2"))
+                        .set("city", b.get("city"))
+                        .set("state", b.get("state"))
+                        .set("postal_code", b.get("postalCode"))
+                        .set("is_default", isDefault),
+                "user_addresses"
+        );
+        return listAddresses(h);
+    }
+
+    @DeleteMapping("/user/addresses/{id}")
+    Map<String, Object> deleteAddress(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        mongo.remove(Query.query(Criteria.where("id").is(id).and("user_id").is(u)), "user_addresses");
+        return listAddresses(h);
+    }
+
     @GetMapping("/notifications")
     Map<String, Object> userNotifications(@RequestHeader(value = "Authorization", required = false) String h) {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
-        Query q = Query.query(Criteria.where("user_id").is(u)).with(Sort.by(Sort.Order.desc("created_at")));
-        return ok(toCleanList(mongo.find(q, Document.class, "notifications")));
+        Document userDoc = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        String userEmail = userDoc != null ? userDoc.getString("email") : null;
+        Criteria owner = userEmail != null
+                ? new Criteria().orOperator(
+                        Criteria.where("user_id").is(u),
+                        Criteria.where("customer_email").regex("^" + java.util.regex.Pattern.quote(userEmail) + "$", "i")
+                  )
+                : Criteria.where("user_id").is(u);
+        Criteria c = new Criteria().andOperator(owner, Criteria.where("audience").ne("ADMIN"));
+        Query q = Query.query(c).with(Sort.by(Sort.Order.desc("created_at")));
+        List<Map<String, Object>> out = mongo.find(q, Document.class, "notifications").stream().map(n -> {
+            Map<String, Object> m = toCleanMap(n);
+            boolean read = Boolean.TRUE.equals(n.getBoolean("read_flag")) || Boolean.TRUE.equals(n.getBoolean("read"));
+            m.put("read", read);
+            m.put("msg", n.getOrDefault("msg", n.getOrDefault("message", "")));
+            m.put("time", n.getOrDefault("time", n.getOrDefault("created_at", "")));
+            if (n.get("quotation_id") instanceof Number qid) {
+                Document quoteDoc = mongo.findOne(Query.query(Criteria.where("id").is(qid.longValue())), Document.class, "quotations");
+                if (quoteDoc != null) {
+                    m.put("quotation", enrichQuotation(quoteDoc));
+                }
+            }
+            return m;
+        }).toList();
+        return ok(out);
     }
 
     @PatchMapping("/notifications/{id}/read")
     Map<String, Object> userNotificationRead(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
-        mongo.updateFirst(Query.query(Criteria.where("id").is(id).and("user_id").is(u)), new Update().set("read_flag", true), "notifications");
+        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("read_flag", true).set("read", true), "notifications");
         return ok("Read");
     }
 
@@ -996,7 +1397,11 @@ class MrtController {
     Map<String, Object> userNotificationsReadAll(@RequestHeader(value = "Authorization", required = false) String h) {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
-        mongo.updateMulti(Query.query(Criteria.where("user_id").is(u)), new Update().set("read_flag", true), "notifications");
+        mongo.updateMulti(
+                Query.query(Criteria.where("user_id").is(u).and("audience").ne("ADMIN")),
+                new Update().set("read_flag", true).set("read", true),
+                "notifications"
+        );
         return ok("All read");
     }
 
@@ -1004,23 +1409,174 @@ class MrtController {
     Map<String, Object> userQuotes(@RequestHeader(value = "Authorization", required = false) String h) {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
-        Query q = Query.query(Criteria.where("user_id").is(u)).with(Sort.by(Sort.Order.desc("created_at")));
-        return ok(toCleanList(mongo.find(q, Document.class, "quotations")));
+        Document userDoc = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        String userEmail = userDoc != null ? userDoc.getString("email") : null;
+        Query q = new Query().with(Sort.by(Sort.Order.desc("created_at")));
+        List<Map<String, Object>> out = mongo.find(q, Document.class, "quotations").stream()
+                .filter(doc -> ownsQuotation(doc, u, userEmail))
+                .map(this::enrichQuotation)
+                .toList();
+        return ok(out);
     }
 
     @GetMapping("/quotations/{id}")
     Map<String, Object> userQuote(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
-        return ok(toCleanMap(mongo.findOne(Query.query(Criteria.where("id").is(id).and("user_id").is(u)), Document.class, "quotations")));
+        Document userDoc = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        String userEmail = userDoc != null ? userDoc.getString("email") : null;
+        Document q = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "quotations");
+        if (!ownsQuotation(q, u, userEmail)) return fail("Quotation not found");
+        return ok(enrichQuotation(q));
     }
 
     @PostMapping("/quotations/{id}/accept")
     Map<String, Object> acceptQuote(@RequestHeader(value = "Authorization", required = false) String h, @PathVariable long id) {
         Long u = auth(h);
         if (u == null) return fail("Authentication required");
-        mongo.updateFirst(Query.query(Criteria.where("id").is(id).and("user_id").is(u)), new Update().set("status", "Accepted"), "quotations");
-        return userQuote(h, id);
+        Document userDoc = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        String userEmail = userDoc != null ? userDoc.getString("email") : null;
+        String customerName = userDoc != null ? String.valueOf(sanitizeUser(userDoc).get("name")) : "Customer";
+        Document q = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "quotations");
+        if (!ownsQuotation(q, u, userEmail)) return fail("Quotation not found");
+
+        String now = Instant.now().toString();
+        Document histEntry = new Document("actor", "CUSTOMER").append("action", "ACCEPTED").append("at", now);
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(id)),
+                new Update().set("status", "Accepted").set("responded_at", now).set("updated_at", now).push("history", histEntry),
+                "quotations"
+        );
+        if (q.get("custom_order_id") instanceof Number coId) {
+            mongo.updateFirst(
+                    Query.query(Criteria.where("id").is(coId.longValue())),
+                    new Update().set("status", "Confirmed").set("updated_at", now),
+                    "custom_orders"
+            );
+        }
+        mongo.updateMulti(
+                Query.query(Criteria.where("quotation_id").is(id).and("audience").is("CUSTOMER")),
+                new Update().set("read_flag", true).set("read", true),
+                "notifications"
+        );
+        String prodName = String.valueOf(q.getOrDefault("product", "Custom Order"));
+        createRichNotification(u, "ADMIN", "✅", "Quotation Accepted",
+                customerName + " accepted quotation #" + id + " (₹" + Math.round(toDouble(q.get("amount"))) + ") for " + prodName + ".",
+                Map.of("quotation_id", id, "custom_order_id", q.get("custom_order_id")));
+        recordActivity(customerName, "Accepted quotation #" + id + " for " + prodName, "add");
+        return ok(enrichQuotation(mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "quotations")));
+    }
+
+    @PostMapping("/quotations/{id}/renegotiate")
+    Map<String, Object> renegotiateQuote(
+            @RequestHeader(value = "Authorization", required = false) String h,
+            @PathVariable long id,
+            @RequestBody Map<String, Object> b
+    ) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        Document userDoc = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        String userEmail = userDoc != null ? userDoc.getString("email") : null;
+        String customerName = userDoc != null ? String.valueOf(sanitizeUser(userDoc).get("name")) : "Customer";
+        Document q = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "quotations");
+        if (!ownsQuotation(q, u, userEmail)) return fail("Quotation not found");
+
+        String message = b.get("message") != null ? String.valueOf(b.get("message")).trim() : "";
+        Double proposedAmount = (b.get("proposedAmount") != null && !String.valueOf(b.get("proposedAmount")).isBlank())
+                ? toDouble(b.get("proposedAmount")) : null;
+        if (message.isEmpty() && proposedAmount == null) {
+            return fail("Please enter a counter-offer amount or renegotiation message");
+        }
+
+        String now = Instant.now().toString();
+        Document histEntry = new Document("actor", "CUSTOMER")
+                .append("action", "RENEGOTIATE")
+                .append("proposed_amount", proposedAmount)
+                .append("message", message)
+                .append("at", now);
+        Update qu = new Update()
+                .set("status", "Renegotiation Requested")
+                .set("customer_feedback", message)
+                .set("responded_at", now)
+                .set("updated_at", now)
+                .push("history", histEntry);
+        if (proposedAmount != null) qu.set("customer_counter_amount", proposedAmount);
+        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), qu, "quotations");
+
+        if (q.get("custom_order_id") instanceof Number coId) {
+            Document msgDoc = new Document("actor", "CUSTOMER")
+                    .append("user_id", u)
+                    .append("type", "RENEGOTIATION")
+                    .append("proposed_amount", proposedAmount)
+                    .append("message", message)
+                    .append("created_at", now);
+            Update cou = new Update()
+                    .set("status", "Renegotiating")
+                    .set("renegotiation_note", message)
+                    .set("updated_at", now)
+                    .push("messages", msgDoc);
+            if (proposedAmount != null) cou.set("budget", proposedAmount);
+            mongo.updateFirst(Query.query(Criteria.where("id").is(coId.longValue())), cou, "custom_orders");
+        }
+        mongo.updateMulti(
+                Query.query(Criteria.where("quotation_id").is(id).and("audience").is("CUSTOMER")),
+                new Update().set("read_flag", true).set("read", true),
+                "notifications"
+        );
+        String prodName = String.valueOf(q.getOrDefault("product", "Custom Order"));
+        String summary = customerName + " requested renegotiation on quotation #" + id + " for " + prodName
+                + (proposedAmount != null ? " (Proposed: ₹" + Math.round(proposedAmount) + ")" : "")
+                + (!message.isEmpty() ? " — \"" + message + "\"" : "");
+        createRichNotification(u, "ADMIN", "💬", "Quotation Renegotiation Requested", summary,
+                Map.of("quotation_id", id, "custom_order_id", q.get("custom_order_id")));
+        recordActivity(customerName, "Requested renegotiation on quotation #" + id, "update");
+        return ok(enrichQuotation(mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "quotations")));
+    }
+
+    @PostMapping("/quotations/{id}/reject")
+    Map<String, Object> rejectQuote(
+            @RequestHeader(value = "Authorization", required = false) String h,
+            @PathVariable long id,
+            @RequestBody(required = false) Map<String, Object> b
+    ) {
+        Long u = auth(h);
+        if (u == null) return fail("Authentication required");
+        Document userDoc = mongo.findOne(Query.query(Criteria.where("id").is(u)), Document.class, "users");
+        String userEmail = userDoc != null ? userDoc.getString("email") : null;
+        String customerName = userDoc != null ? String.valueOf(sanitizeUser(userDoc).get("name")) : "Customer";
+        Document q = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "quotations");
+        if (!ownsQuotation(q, u, userEmail)) return fail("Quotation not found");
+
+        String reason = (b != null && b.get("reason") != null) ? String.valueOf(b.get("reason")).trim() : "";
+        String now = Instant.now().toString();
+        Document histEntry = new Document("actor", "CUSTOMER")
+                .append("action", "REJECTED")
+                .append("message", reason)
+                .append("at", now);
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(id)),
+                new Update().set("status", "Rejected").set("rejection_reason", reason)
+                        .set("responded_at", now).set("updated_at", now).push("history", histEntry),
+                "quotations"
+        );
+        if (q.get("custom_order_id") instanceof Number coId) {
+            mongo.updateFirst(
+                    Query.query(Criteria.where("id").is(coId.longValue())),
+                    new Update().set("status", "Declined").set("updated_at", now),
+                    "custom_orders"
+            );
+        }
+        mongo.updateMulti(
+                Query.query(Criteria.where("quotation_id").is(id).and("audience").is("CUSTOMER")),
+                new Update().set("read_flag", true).set("read", true),
+                "notifications"
+        );
+        String prodName = String.valueOf(q.getOrDefault("product", "Custom Order"));
+        createRichNotification(u, "ADMIN", "❌", "Quotation Rejected",
+                customerName + " rejected quotation #" + id + " for " + prodName + (!reason.isEmpty() ? " — \"" + reason + "\"" : "."),
+                Map.of("quotation_id", id, "custom_order_id", q.get("custom_order_id")));
+        recordActivity(customerName, "Rejected quotation #" + id + " for " + prodName, "delete");
+        return ok(enrichQuotation(mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "quotations")));
     }
 
     // ─── Admin Console ────────────────────────────────────────────────────────
@@ -1043,6 +1599,11 @@ class MrtController {
         return ok(enrichProducts(mongo.find(q, Document.class, "products")));
     }
 
+    @GetMapping("/admin/products/{id}")
+    Map<String, Object> adminProduct(@PathVariable long id) {
+        return product(id);
+    }
+
     private Long resolveCategoryId(Object category) {
         if (category instanceof Number n) return n.longValue();
         if (category != null && !String.valueOf(category).isBlank()) {
@@ -1063,9 +1624,10 @@ class MrtController {
         Document doc = new Document("_id", id).append("id", id)
                 .append("name", b.get("name"))
                 .append("category_id", categoryId)
+                .append("category_name", b.get("category") instanceof String s ? s : null)
                 .append("sku", b.get("sku"))
                 .append("price", toDouble(b.get("price")))
-                .append("original_price", b.get("originalPrice") != null ? toDouble(b.get("originalPrice")) : null)
+                .append("original_price", b.get("originalPrice") != null && !String.valueOf(b.get("originalPrice")).isBlank() ? toDouble(b.get("originalPrice")) : null)
                 .append("image_url", b.getOrDefault("image", b.get("imageUrl")))
                 .append("material", b.get("material"))
                 .append("weight", b.get("weight"))
@@ -1074,6 +1636,8 @@ class MrtController {
                 .append("stock", Integer.parseInt(String.valueOf(b.getOrDefault("stock", 0))))
                 .append("status", String.valueOf(b.getOrDefault("status", "Active")).toUpperCase(Locale.ROOT))
                 .append("featured", Boolean.parseBoolean(String.valueOf(b.getOrDefault("featured", false))))
+                .append("antique", Boolean.parseBoolean(String.valueOf(b.getOrDefault("antique", false))))
+                .append("customizable", Boolean.parseBoolean(String.valueOf(b.getOrDefault("customizable", false))))
                 .append("badge", b.get("badge"))
                 .append("occasion", b.get("occasion"))
                 .append("hsn_code", b.getOrDefault("hsnCode", b.get("hsn_code")))
@@ -1085,6 +1649,7 @@ class MrtController {
                 .append("created_at", Instant.now().toString())
                 .append("updated_at", Instant.now().toString());
         mongo.save(doc, "products");
+        recordActivity("Admin", "Created product: " + b.get("name"), "add");
         return adminProducts();
     }
 
@@ -1094,6 +1659,7 @@ class MrtController {
         Update u = new Update()
                 .set("name", b.get("name"))
                 .set("category_id", categoryId)
+                .set("category_name", b.get("category") instanceof String s ? s : null)
                 .set("sku", b.get("sku"))
                 .set("price", toDouble(b.get("price")))
                 .set("original_price", b.get("originalPrice") != null && !String.valueOf(b.get("originalPrice")).isBlank() ? toDouble(b.get("originalPrice")) : null)
@@ -1107,6 +1673,12 @@ class MrtController {
                 .set("updated_at", Instant.now().toString());
         if (b.containsKey("featured")) {
             u.set("featured", Boolean.parseBoolean(String.valueOf(b.get("featured"))));
+        }
+        if (b.containsKey("antique")) {
+            u.set("antique", Boolean.parseBoolean(String.valueOf(b.get("antique"))));
+        }
+        if (b.containsKey("customizable")) {
+            u.set("customizable", Boolean.parseBoolean(String.valueOf(b.get("customizable"))));
         }
         if (b.containsKey("badge")) {
             Object badge = b.get("badge");
@@ -1128,6 +1700,7 @@ class MrtController {
             u.set("classification_confidence", b.getOrDefault("classificationConfidence", b.get("classification_confidence")));
         }
         mongo.updateFirst(Query.query(Criteria.where("id").is(id)), u, "products");
+        recordActivity("Admin", "Updated product #" + id + " (" + b.get("name") + ")", "update");
         return product(id);
     }
 
@@ -1135,6 +1708,7 @@ class MrtController {
     Map<String, Object> removeProduct(@PathVariable long id) {
         mongo.remove(Query.query(Criteria.where("product_id").is(id)), "product_images");
         mongo.remove(Query.query(Criteria.where("id").is(id)), "products");
+        recordActivity("Admin", "Deleted product #" + id, "delete");
         return ok("Deleted");
     }
 
@@ -1202,7 +1776,28 @@ class MrtController {
     @DeleteMapping("/admin/categories/{id}")
     Map<String, Object> removeCat(@PathVariable long id) {
         mongo.remove(Query.query(Criteria.where("id").is(id)), "categories");
+        recordActivity("Admin", "Deleted category #" + id, "delete");
         return ok("Deleted");
+    }
+
+    @PostMapping("/admin/categories/{id}/image")
+    Map<String, Object> addCategoryImage(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(id)),
+                new Update().set("image_url", b.get("imageUrl")),
+                "categories"
+        );
+        return cat(id);
+    }
+
+    @DeleteMapping("/admin/categories/{id}/image")
+    Map<String, Object> deleteCategoryImage(@PathVariable long id) {
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(id)),
+                new Update().set("image_url", null),
+                "categories"
+        );
+        return cat(id);
     }
 
     @GetMapping("/admin/categories/template")
@@ -1380,36 +1975,76 @@ class MrtController {
     @GetMapping("/admin/inventory")
     Map<String, Object> inventory() {
         Query q = new Query().with(Sort.by(Sort.Order.asc("stock")));
-        return ok(toCleanList(mongo.find(q, Document.class, "products")));
+        return ok(enrichProducts(mongo.find(q, Document.class, "products")));
     }
 
     @GetMapping("/admin/inventory/low-stock")
     Map<String, Object> low() {
         Query q = Query.query(Criteria.where("stock").lte(10)).with(Sort.by(Sort.Order.asc("stock")));
-        return ok(toCleanList(mongo.find(q, Document.class, "products")));
+        return ok(enrichProducts(mongo.find(q, Document.class, "products")));
+    }
+
+    @PatchMapping("/admin/inventory/{productId}")
+    Map<String, Object> updateInventory(@PathVariable long productId, @RequestBody Map<String, Object> b) {
+        int stock = Integer.parseInt(String.valueOf(b.getOrDefault("stock", 0)));
+        Update u = new Update().set("stock", Math.max(0, stock)).set("updated_at", Instant.now().toString());
+        if (b.containsKey("status")) {
+            u.set("status", String.valueOf(b.get("status")).toUpperCase(Locale.ROOT));
+        }
+        mongo.updateFirst(Query.query(Criteria.where("id").is(productId)), u, "products");
+        recordActivity("Admin", "Updated stock for product #" + productId + " to " + Math.max(0, stock), "update");
+        return product(productId);
     }
 
     @GetMapping("/admin/orders")
     Map<String, Object> allOrders() {
-        return ok(toCleanList(mongo.find(new Query().with(Sort.by(Sort.Order.desc("created_at"))), Document.class, "orders")));
+        Map<Long, String> userNames = new HashMap<>();
+        for (Document u : mongo.findAll(Document.class, "users")) {
+            if (u.get("id") instanceof Number n) {
+                userNames.put(n.longValue(), String.valueOf(sanitizeUser(u).get("name")));
+            }
+        }
+        List<Map<String, Object>> out = mongo.find(new Query().with(Sort.by(Sort.Order.desc("created_at"))), Document.class, "orders").stream().map(o -> {
+            Map<String, Object> m = toCleanMap(o);
+            if (m.get("customer") == null || String.valueOf(m.get("customer")).isBlank()) {
+                Object uid = m.get("user_id");
+                if (uid instanceof Number n) m.put("customer", userNames.getOrDefault(n.longValue(), "Customer"));
+            }
+            Object items = m.get("items");
+            m.put("items_count", items instanceof List<?> list ? list.size() : 0);
+            return m;
+        }).toList();
+        return ok(out);
     }
 
     @PatchMapping("/admin/orders/{id}/status")
     Map<String, Object> orderStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
         mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("status", b.get("status")), "orders");
-        return ok("Updated");
+        recordActivity("Admin", "Changed order #" + id + " status to " + b.get("status"), "update");
+        return adminOrder(id);
     }
 
     @PatchMapping("/admin/orders/{id}/payment")
     Map<String, Object> payStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
         mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("payment_status", b.get("paymentStatus")), "orders");
-        return ok("Updated");
+        recordActivity("Admin", "Changed order #" + id + " payment status to " + b.get("paymentStatus"), "update");
+        return adminOrder(id);
     }
 
     @GetMapping("/admin/customers")
     Map<String, Object> customers() {
+        List<Document> orders = mongo.findAll(Document.class, "orders");
         List<Document> users = mongo.find(new Query().with(Sort.by(Sort.Order.desc("id"))), Document.class, "users");
-        return ok(users.stream().map(this::sanitizeUser).toList());
+        List<Map<String, Object>> out = users.stream().map(u -> {
+            Map<String, Object> m = sanitizeUser(u);
+            long uid = u.get("id") instanceof Number n ? n.longValue() : -1L;
+            List<Document> uo = orders.stream().filter(o -> o.get("user_id") instanceof Number n && n.longValue() == uid).toList();
+            m.put("orders", uo.size());
+            m.put("total_spent", uo.stream().mapToDouble(o -> toDouble(o.get("total"))).sum());
+            m.put("last_login_at", u.get("last_login_at"));
+            return m;
+        }).toList();
+        return ok(out);
     }
 
     @GetMapping("/admin/custom-orders")
@@ -1424,17 +2059,53 @@ class MrtController {
 
     @GetMapping("/admin/reviews")
     Map<String, Object> adminReviews() {
-        return ok(toCleanList(mongo.find(new Query().with(Sort.by(Sort.Order.desc("created_at"))), Document.class, "reviews")));
+        Map<Long, String> userNames = new HashMap<>();
+        for (Document u : mongo.findAll(Document.class, "users")) {
+            if (u.get("id") instanceof Number n) userNames.put(n.longValue(), String.valueOf(sanitizeUser(u).get("name")));
+        }
+        Map<Long, String> prodNames = new HashMap<>();
+        for (Document p : mongo.findAll(Document.class, "products")) {
+            if (p.get("id") instanceof Number n) prodNames.put(n.longValue(), p.getString("name"));
+        }
+        List<Map<String, Object>> out = mongo.find(new Query().with(Sort.by(Sort.Order.desc("created_at"))), Document.class, "reviews").stream().map(r -> {
+            Map<String, Object> m = toCleanMap(r);
+            Object uid = m.get("user_id");
+            Object pid = m.get("product_id");
+            m.put("customer", uid instanceof Number n ? userNames.getOrDefault(n.longValue(), "Customer") : "Customer");
+            m.put("product", pid instanceof Number n ? prodNames.getOrDefault(n.longValue(), "Product #" + n.longValue()) : "Product");
+            m.put("comment", m.getOrDefault("body", ""));
+            m.put("date", m.getOrDefault("created_at", ""));
+            return m;
+        }).toList();
+        return ok(out);
     }
 
     @GetMapping("/admin/offers")
     Map<String, Object> offers() {
-        return ok(toCleanList(mongo.find(new Query().with(Sort.by(Sort.Order.desc("id"))), Document.class, "offers")));
+        List<Map<String, Object>> out = mongo.find(new Query().with(Sort.by(Sort.Order.desc("id"))), Document.class, "offers").stream().map(o -> {
+            Map<String, Object> m = toCleanMap(o);
+            boolean active = !Boolean.FALSE.equals(o.getBoolean("active"));
+            m.put("active", active);
+            m.put("status", active ? "Active" : "Inactive");
+            m.put("min_order", toDouble(o.get("min_order")));
+            m.put("used", o.get("used") instanceof Number n ? n.intValue() : 0);
+            return m;
+        }).toList();
+        return ok(out);
     }
 
     @GetMapping("/admin/notifications")
     Map<String, Object> notifications() {
-        return ok(toCleanList(mongo.find(new Query().with(Sort.by(Sort.Order.desc("created_at"))), Document.class, "notifications")));
+        Query q = Query.query(Criteria.where("audience").ne("CUSTOMER")).with(Sort.by(Sort.Order.desc("created_at")));
+        List<Map<String, Object>> out = mongo.find(q, Document.class, "notifications").stream().map(n -> {
+            Map<String, Object> m = toCleanMap(n);
+            boolean read = Boolean.TRUE.equals(n.getBoolean("read_flag")) || Boolean.TRUE.equals(n.getBoolean("read"));
+            m.put("read", read);
+            m.put("msg", n.getOrDefault("msg", n.getOrDefault("message", "")));
+            m.put("time", n.getOrDefault("time", n.getOrDefault("created_at", "")));
+            return m;
+        }).toList();
+        return ok(out);
     }
 
     @GetMapping("/admin/users")
@@ -1517,22 +2188,83 @@ class MrtController {
 
     @PatchMapping("/admin/custom-orders/{id}/status")
     Map<String, Object> customStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
-        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("status", b.get("status")), "custom_orders");
+        String newStatus = String.valueOf(b.get("status"));
+        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("status", newStatus).set("updated_at", Instant.now().toString()), "custom_orders");
+        Document co = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "custom_orders");
+        if (co != null) {
+            Long customerUid = co.get("user_id") instanceof Number n ? n.longValue() : resolveUserIdByEmail(co.get("email"));
+            String prodName = String.valueOf(co.getOrDefault("product", "your custom order"));
+            String msg = "In Review".equalsIgnoreCase(newStatus)
+                    ? "Our artisan team is now reviewing your custom bulk order request #" + id + " for " + prodName + "."
+                    : "Your custom bulk order request #" + id + " (" + prodName + ") status was updated to " + newStatus + ".";
+            createRichNotification(customerUid, "CUSTOMER", "📋", "Custom Order Update", msg,
+                    Map.of("action_type", "CUSTOM_ORDER_STATUS", "custom_order_id", id,
+                           "customer_email", co.get("email") != null ? String.valueOf(co.get("email")) : ""));
+        }
         return adminCustomOne(id);
     }
 
     @PostMapping("/admin/custom-orders/{id}/quote")
     Map<String, Object> customQuote(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        Document customOrder = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "custom_orders");
+        Long customerUid = (customOrder != null && customOrder.get("user_id") instanceof Number n)
+                ? n.longValue()
+                : (customOrder != null ? resolveUserIdByEmail(customOrder.get("email")) : (b.get("userId") instanceof Number n2 ? n2.longValue() : null));
+        String customerEmail = customOrder != null && customOrder.get("email") != null ? String.valueOf(customOrder.get("email")) : "";
+        String customerName = customOrder != null && customOrder.get("name") != null ? String.valueOf(customOrder.get("name")) : "Customer";
+        String productName = customOrder != null && customOrder.get("product") != null ? String.valueOf(customOrder.get("product")) : "Custom Brass Order";
+        Object qty = customOrder != null ? customOrder.get("quantity") : b.get("quantity");
+        double amount = toDouble(b.get("amount"));
+        String validity = String.valueOf(b.getOrDefault("validity", "30"));
+        String deliveryDays = String.valueOf(b.getOrDefault("deliveryDays", "45"));
+        String notes = b.get("notes") != null ? String.valueOf(b.get("notes")) : "";
+        String now = Instant.now().toString();
+
         long qid = nextSeq("quotations");
         Document q = new Document("_id", qid).append("id", qid)
                 .append("custom_order_id", id)
-                .append("amount", b.get("amount"))
-                .append("notes", b.get("notes"))
+                .append("user_id", customerUid)
+                .append("customer_name", customerName)
+                .append("customer_email", customerEmail)
+                .append("product", productName)
+                .append("quantity", qty)
+                .append("amount", amount)
+                .append("validity", validity)
+                .append("delivery_days", deliveryDays)
+                .append("notes", notes)
                 .append("status", "Sent")
-                .append("created_at", Instant.now().toString());
+                .append("history", List.of(new Document("actor", "ADMIN").append("action", "QUOTED").append("amount", amount).append("notes", notes).append("at", now)))
+                .append("created_at", now)
+                .append("updated_at", now);
         mongo.save(q, "quotations");
-        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("status", "Quoted"), "custom_orders");
-        return ok("Quotation sent");
+        mongo.updateFirst(
+                Query.query(Criteria.where("id").is(id)),
+                new Update().set("status", "Quoted").set("latest_quotation_id", qid).set("updated_at", now),
+                "custom_orders"
+        );
+
+        String notifMsg = "Quotation #" + qid + " of ₹" + Math.round(amount) + " for " + productName
+                + (qty != null ? " (Qty: " + qty + ")" : "")
+                + " · Delivery: " + deliveryDays + " days · Valid for " + validity + " days. Review to Accept, Renegotiate, or Reject.";
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("action_type", "QUOTATION_REVIEW");
+        extra.put("quotation_id", qid);
+        extra.put("custom_order_id", id);
+        if (!customerEmail.isEmpty()) extra.put("customer_email", customerEmail);
+        extra.put("details", Map.of(
+                "quotationId", qid,
+                "customOrderId", id,
+                "product", productName,
+                "quantity", qty != null ? qty : "",
+                "amount", amount,
+                "validity", validity,
+                "deliveryDays", deliveryDays,
+                "notes", notes,
+                "status", "Sent"
+        ));
+        createRichNotification(customerUid, "CUSTOMER", "🧾", "Quotation Ready: " + productName, notifMsg, extra);
+        recordActivity("Admin", "Sent quotation #" + qid + " (₹" + Math.round(amount) + ") for custom order #" + id, "add");
+        return ok(enrichQuotation(q));
     }
 
     @GetMapping("/admin/reviews/{id}")
@@ -1542,36 +2274,56 @@ class MrtController {
 
     @PatchMapping("/admin/reviews/{id}/status")
     Map<String, Object> adminReviewStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        Document existing = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "reviews");
         mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("status", b.get("status")), "reviews");
+        if (existing != null && existing.get("product_id") instanceof Number n) {
+            recomputeProductRating(n.longValue());
+        }
         return adminReview(id);
     }
 
     @DeleteMapping("/admin/reviews/{id}")
     Map<String, Object> adminReviewDelete(@PathVariable long id) {
+        Document existing = mongo.findOne(Query.query(Criteria.where("id").is(id)), Document.class, "reviews");
         mongo.remove(Query.query(Criteria.where("id").is(id)), "reviews");
+        if (existing != null && existing.get("product_id") instanceof Number n) {
+            recomputeProductRating(n.longValue());
+        }
         return ok("Deleted");
     }
 
     @PostMapping("/admin/offers")
     Map<String, Object> adminOfferCreate(@RequestBody Map<String, Object> b) {
         long id = nextSeq("offers");
+        boolean active = !Boolean.FALSE.equals(b.get("active"));
         Document doc = new Document("_id", id).append("id", id)
-                .append("code", b.get("code"))
+                .append("code", String.valueOf(b.getOrDefault("code", "")).trim().toUpperCase(Locale.ROOT))
                 .append("title", b.get("title"))
-                .append("discount_type", b.get("discountType"))
-                .append("discount_value", b.get("discountValue"))
-                .append("active", b.getOrDefault("active", true));
+                .append("discount_type", b.getOrDefault("discountType", "PERCENTAGE"))
+                .append("discount_value", toDouble(b.get("discountValue")))
+                .append("min_order", toDouble(b.get("minOrder")))
+                .append("validity", b.getOrDefault("validity", "No expiry"))
+                .append("used", 0)
+                .append("active", active)
+                .append("created_at", Instant.now().toString());
         mongo.save(doc, "offers");
+        recordActivity("Admin", "Created offer code " + doc.getString("code"), "add");
         return offers();
     }
 
     @PutMapping("/admin/offers/{id}")
     Map<String, Object> adminOfferUpdate(@PathVariable long id, @RequestBody Map<String, Object> b) {
+        boolean active = !Boolean.FALSE.equals(b.get("active"));
         mongo.updateFirst(
                 Query.query(Criteria.where("id").is(id)),
-                new Update().set("code", b.get("code")).set("title", b.get("title"))
-                        .set("discount_type", b.get("discountType")).set("discount_value", b.get("discountValue"))
-                        .set("active", b.getOrDefault("active", true)),
+                new Update()
+                        .set("code", String.valueOf(b.getOrDefault("code", "")).trim().toUpperCase(Locale.ROOT))
+                        .set("title", b.get("title"))
+                        .set("discount_type", b.getOrDefault("discountType", "PERCENTAGE"))
+                        .set("discount_value", toDouble(b.get("discountValue")))
+                        .set("min_order", toDouble(b.get("minOrder")))
+                        .set("validity", b.getOrDefault("validity", "No expiry"))
+                        .set("active", active),
                 "offers"
         );
         return offers();
@@ -1580,24 +2332,28 @@ class MrtController {
     @DeleteMapping("/admin/offers/{id}")
     Map<String, Object> adminOfferDelete(@PathVariable long id) {
         mongo.remove(Query.query(Criteria.where("id").is(id)), "offers");
+        recordActivity("Admin", "Deleted offer #" + id, "delete");
         return ok("Deleted");
     }
 
     @PatchMapping("/admin/offers/{id}/status")
     Map<String, Object> adminOfferStatus(@PathVariable long id, @RequestBody Map<String, Object> b) {
-        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("active", b.get("active")), "offers");
+        boolean active = b.containsKey("active")
+                ? Boolean.parseBoolean(String.valueOf(b.get("active")))
+                : "ACTIVE".equalsIgnoreCase(String.valueOf(b.get("status")));
+        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("active", active), "offers");
         return offers();
     }
 
     @PatchMapping("/admin/notifications/{id}/read")
     Map<String, Object> adminNotificationRead(@PathVariable long id) {
-        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("read_flag", true), "notifications");
+        mongo.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().set("read_flag", true).set("read", true), "notifications");
         return ok("Read");
     }
 
     @PatchMapping("/admin/notifications/read-all")
     Map<String, Object> adminNotificationsReadAll() {
-        mongo.updateMulti(new Query(), new Update().set("read_flag", true), "notifications");
+        mongo.updateMulti(new Query(), new Update().set("read_flag", true).set("read", true), "notifications");
         return ok("All read");
     }
 
@@ -1669,11 +2425,28 @@ class MrtController {
 
     @GetMapping("/admin/dashboard/categories")
     Map<String, Object> dashboardCategories() {
-        List<Map<String, Object>> out = mongo.findAll(Document.class, "categories").stream().map(c -> {
+        String[] palette = {"#8B6318", "#C4991E", "#A67C32", "#5C4010", "#D4AF37", "#78716C", "#B08D57"};
+        List<Document> cats = mongo.findAll(Document.class, "categories");
+        List<Map<String, Object>> raw = new ArrayList<>();
+        long totalProducts = 0;
+        for (Document c : cats) {
             long count = mongo.count(Query.query(Criteria.where("category_id").is(c.get("id"))), "products");
-            return Map.<String, Object>of("id", c.get("id"), "name", c.getString("name"), "product_count", count);
-        }).sorted((a, b) -> Long.compare(((Number) b.get("product_count")).longValue(), ((Number) a.get("product_count")).longValue())).toList();
-        return ok(out);
+            totalProducts += count;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", c.get("id"));
+            m.put("name", c.getString("name"));
+            m.put("product_count", count);
+            raw.add(m);
+        }
+        raw.sort((a, b) -> Long.compare(((Number) b.get("product_count")).longValue(), ((Number) a.get("product_count")).longValue()));
+        for (int i = 0; i < raw.size(); i++) {
+            Map<String, Object> m = raw.get(i);
+            long count = ((Number) m.get("product_count")).longValue();
+            int pct = totalProducts > 0 ? (int) Math.round((count * 100.0) / totalProducts) : 0;
+            m.put("value", pct);
+            m.put("color", palette[i % palette.length]);
+        }
+        return ok(raw);
     }
 
     @GetMapping("/admin/customers/{id}")

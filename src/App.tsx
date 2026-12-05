@@ -1,6 +1,6 @@
 import { useState, useMemo, useCallback, useEffect } from "react"
 import Admin from "./Admin"
-import { authApi, productApi, categoryApi, cartApi, wishlistApi, customOrderApi, orderApi, userApi, paymentApi, storeApi, cmsApi } from "./api/api"
+import { authApi, productApi, categoryApi, cartApi, wishlistApi, customOrderApi, orderApi, userApi, paymentApi, storeApi, cmsApi, reviewApi, addressApi, notificationApi, offerApi, quotationApi } from "./api/api"
 import CmsSectionRenderer from "./CmsSectionRenderer"
 import QuickProductEditModal from "./QuickProductEditModal"
 
@@ -221,6 +221,69 @@ export default function App() {
   const [paymentMethods, setPaymentMethods] = useState<string[]>([])
   const [cmsTheme, setCmsTheme] = useState<any>(null)
   const [cmsPages, setCmsPages] = useState<Record<string, any>>({})
+  const [productReviews, setProductReviews] = useState<any[]>([])
+  const [reviewForm, setReviewForm] = useState({ rating: 5, title: "", body: "" })
+  const [couponCode, setCouponCode] = useState("")
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountAmount: number; title?: string } | null>(null)
+  const [addresses, setAddresses] = useState<any[]>([])
+  const [userNotifications, setUserNotifications] = useState<any[]>([])
+  const [userQuotations, setUserQuotations] = useState<any[]>([])
+  const [profilePanel, setProfilePanel] = useState<"menu" | "edit" | "addresses" | "notifications" | "quotations">("menu")
+  const [reviewQuotation, setReviewQuotation] = useState<any | null>(null)
+  const [quoteActionMode, setQuoteActionMode] = useState<"none" | "renegotiate" | "reject">("none")
+  const [renegotiateForm, setRenegotiateForm] = useState({ proposedAmount: "", message: "" })
+  const [rejectReason, setRejectReason] = useState("")
+  const [quoteSubmitting, setQuoteSubmitting] = useState(false)
+  const [profileForm, setProfileForm] = useState({ name: "", phone: "" })
+  const [addressForm, setAddressForm] = useState({ label: "Home", fullName: "", phone: "", line1: "", city: "", state: "", postalCode: "", isDefault: true })
+  const [trackingDetail, setTrackingDetail] = useState<any>(null)
+
+  const refreshCustomerInbox = useCallback(async () => {
+    if (!localStorage.getItem("mrt_access_token")) return
+    const [notifs, quotes] = await Promise.all([
+      notificationApi.list().catch(() => []),
+      quotationApi.list().catch(() => []),
+    ])
+    setUserNotifications(Array.isArray(notifs) ? notifs : [])
+    setUserQuotations(Array.isArray(quotes) ? quotes : [])
+  }, [])
+
+  const hydrateUserSession = useCallback(async () => {
+    if (!localStorage.getItem("mrt_access_token")) {
+      setIsLoggedIn(false)
+      setAccount(null)
+      return
+    }
+    try {
+      const me = await authApi.me()
+      setIsLoggedIn(true)
+      setAccount(me)
+      const [serverCart, serverWishlist, serverOrderRows, serverAddresses, serverNotifs, serverQuotes] = await Promise.all([
+        cartApi.list().catch(() => []),
+        wishlistApi.list().catch(() => []),
+        orderApi.list().catch(() => []),
+        addressApi.list().catch(() => []),
+        notificationApi.list().catch(() => []),
+        quotationApi.list().catch(() => []),
+      ])
+      setCart(serverCart.map((item: any) => ({
+        product: normalizeApiProduct(item.product || { ...item, id: item.product_id ?? item.id }),
+        qty: Number(item.quantity || 1),
+      })))
+      setWishlist(serverWishlist.map((item: any) => Number(item.product_id ?? item.productId ?? item.id)))
+      setServerOrders(serverOrderRows)
+      setAddresses(Array.isArray(serverAddresses) ? serverAddresses : [])
+      setUserNotifications(Array.isArray(serverNotifs) ? serverNotifs : [])
+      setUserQuotations(Array.isArray(serverQuotes) ? serverQuotes : [])
+      userApi.profile().then((profile: any) => {
+        setAccount(profile)
+        setProfileForm({ name: profile?.name || "", phone: profile?.phone || "" })
+      }).catch(() => {})
+    } catch {
+      setIsLoggedIn(false)
+      setAccount(null)
+    }
+  }, [])
 
   useEffect(() => {
     if (showAdmin) return
@@ -266,45 +329,34 @@ export default function App() {
       setCmsPages(map)
     })
 
-    if (!localStorage.getItem("mrt_access_token")) {
-      setIsLoggedIn(false)
-      setAccount(null)
-      return () => { cancelled = true }
-    }
-
-    authApi.me().then(async (me) => {
-      if (cancelled) return
-      setIsLoggedIn(true)
-      setAccount(me)
-      const [serverCart, serverWishlist, serverOrderRows] = await Promise.all([
-        cartApi.list().catch(() => []), wishlistApi.list().catch(() => []), orderApi.list().catch(() => []),
-      ])
-      if (cancelled) return
-      setCart(serverCart.map((item: any) => ({ product: normalizeApiProduct(item.product || item), qty: Number(item.quantity || 1) })))
-      setWishlist(serverWishlist.map((item: any) => Number(item.product_id ?? item.productId ?? item.id)))
-      setServerOrders(serverOrderRows)
-      userApi.profile().then(profile => { if (!cancelled) setAccount(profile) }).catch(() => {})
-    }).catch(() => {
-      if (!cancelled) {
-        setIsLoggedIn(false)
-        setAccount(null)
-      }
-    })
+    void hydrateUserSession()
     return () => { cancelled = true }
-  }, [showToast, showAdmin])
+  }, [showToast, showAdmin, hydrateUserSession])
+
+  useEffect(() => {
+    if (!selectedProduct?.id) {
+      setProductReviews([])
+      return
+    }
+    let cancelled = false
+    reviewApi.list(selectedProduct.id)
+      .then((rows) => { if (!cancelled) setProductReviews(Array.isArray(rows) ? rows : []) })
+      .catch(() => { if (!cancelled) setProductReviews([]) })
+    return () => { cancelled = true }
+  }, [selectedProduct?.id])
 
   const cartCount = cart.reduce((s, i) => s + i.qty, 0)
   const cartTotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0)
 
   const addToCart = useCallback(
-    async (p: Product) => {
+    async (p: Product, qty = 1) => {
       setCart((prev) => {
         const ex = prev.find((i) => i.product.id === p.id)
-        if (ex) return prev.map((i) => i.product.id === p.id ? { ...i, qty: i.qty + 1 } : i)
-        return [...prev, { product: p, qty: 1 }]
+        if (ex) return prev.map((i) => i.product.id === p.id ? { ...i, qty: i.qty + qty } : i)
+        return [...prev, { product: p, qty }]
       })
       if (localStorage.getItem("mrt_access_token")) {
-        try { await cartApi.add(p.id, 1) } catch (e) { showToast(e instanceof Error ? e.message : "Could not sync cart") }
+        try { await cartApi.add(p.id, qty) } catch (e) { showToast(e instanceof Error ? e.message : "Could not sync cart") }
       }
       showToast(`${p.name} added to cart`)
     },
@@ -467,6 +519,28 @@ export default function App() {
               </span>
             )}
           </button>
+          {/* Notifications Bell (signed-in customers) */}
+          {isLoggedIn && (
+            <button
+              onClick={() => {
+                void refreshCustomerInbox()
+                setProfilePanel("notifications")
+                navTo("profile")
+              }}
+              className="relative p-2 text-brown-mid hover:text-brass transition-colors"
+              aria-label="Notifications"
+              title="Notifications & Quotations"
+            >
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+              </svg>
+              {userNotifications.filter((n: any) => !n.read).length > 0 && (
+                <span className="absolute top-1 right-1 w-4 h-4 bg-red-600 text-white text-[9px] rounded-full flex items-center justify-center font-bold">
+                  {userNotifications.filter((n: any) => !n.read).length}
+                </span>
+              )}
+            </button>
+          )}
           {/* Cart */}
           <button
             onClick={() => setCartOpen((o) => !o)}
@@ -766,7 +840,8 @@ export default function App() {
               try {
                 if (authTab === "login") await authApi.login(authForm.email, authForm.password)
                 else await authApi.register(authForm.name, authForm.email, authForm.password)
-                setIsLoggedIn(true); setShowAuth(false)
+                await hydrateUserSession()
+                setShowAuth(false)
                 showToast(authTab === "login" ? "Welcome back!" : "Account created successfully!")
               } catch (error) { showToast(error instanceof Error ? error.message : "Authentication failed") }
             }}
@@ -1562,8 +1637,7 @@ export default function App() {
               <div className="flex gap-3 mb-4">
                 <button
                   onClick={() => {
-                    for (let i = 0; i < productQty; i++)
-                      addToCart(selectedProduct)
+                    void addToCart(selectedProduct, productQty)
                     setCartOpen(true)
                   }}
                   className="flex-1 bg-brass text-cream py-3.5 text-sm font-semibold tracking-wide rounded btn-primary"
@@ -1572,8 +1646,7 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => {
-                    for (let i = 0; i < productQty; i++)
-                      addToCart(selectedProduct)
+                    void addToCart(selectedProduct, productQty)
                     navTo("cart")
                   }}
                   className="flex-1 border border-brass text-brass py-3.5 text-sm font-semibold tracking-wide rounded hover:bg-brass hover:text-cream transition-colors"
@@ -1610,51 +1683,95 @@ export default function App() {
       {/* Reviews section */}
       <section className="mt-14">
         <h2 className="font-display text-xl text-charcoal mb-6">
-          Customer Reviews
+          Customer Reviews ({productReviews.length})
         </h2>
         <Divider />
         <div className="mt-6 space-y-5">
-          {[
-            {
-              name: "Sunita Patel",
-              date: "August 2025",
-              rating: 5,
-              review:
-                "Absolutely stunning quality. The craftsmanship is incredible — every detail is perfect. This will be treasured for generations.",
-            },
-            {
-              name: "Arjun Mehta",
-              date: "July 2025",
-              rating: 5,
-              review:
-                "Purchased as a gift for my parents' anniversary. They were overwhelmed by the quality and beauty. Packaging was also exceptional.",
-            },
-            {
-              name: "Deepa Reddy",
-              date: "June 2025",
-              rating: 4,
-              review:
-                "Beautiful piece, very well made. Delivery was slightly delayed but customer service was responsive and helpful.",
-            },
-          ].map((r) => (
-            <div key={r.name} className="border-b border-sand/50 pb-5">
-              <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-brass/20 flex items-center justify-center font-display text-brass text-sm font-semibold">
-                    {r.name[0]}
+          {productReviews.length === 0 ? (
+            <p className="text-sm text-brown-light py-4">No reviews yet. Be the first to review this piece.</p>
+          ) : (
+            productReviews.map((r: any, idx: number) => (
+              <div key={r.id ?? idx} className="border-b border-sand/50 pb-5">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-full bg-brass/20 flex items-center justify-center font-display text-brass text-sm font-semibold">
+                      {(r.name || "C")[0]}
+                    </div>
+                    <span className="text-sm font-semibold text-charcoal">
+                      {r.name || "Verified Customer"}
+                    </span>
+                    <Stars rating={Number(r.rating || 5)} />
                   </div>
-                  <span className="text-sm font-semibold text-charcoal">
-                    {r.name}
+                  <span className="text-[10px] text-brown-light">
+                    {r.created_at ? new Date(r.created_at).toLocaleDateString("en-IN", { month: "short", year: "numeric" }) : ""}
                   </span>
-                  <Stars rating={r.rating} />
                 </div>
-                <span className="text-[10px] text-brown-light">{r.date}</span>
+                {r.title && <p className="text-xs font-semibold text-charcoal ml-11 mb-1">{r.title}</p>}
+                <p className="text-sm text-charcoal/75 leading-relaxed font-display italic ml-11">
+                  "{r.body || r.comment || ""}"
+                </p>
               </div>
-              <p className="text-sm text-charcoal/75 leading-relaxed font-display italic ml-11">
-                "{r.review}"
-              </p>
+            ))
+          )}
+        </div>
+        <div className="mt-8 bg-cream rounded border border-sand/60 p-5">
+          <h3 className="font-display text-base text-charcoal mb-3">Write a Review</h3>
+          {!isLoggedIn ? (
+            <button onClick={() => setShowAuth(true)} className="text-xs text-brass font-semibold hover:underline">
+              Sign in to write a review →
+            </button>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-brown-mid">Rating:</span>
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setReviewForm((f) => ({ ...f, rating: star }))}
+                    className={`text-lg ${star <= reviewForm.rating ? "text-amber-500" : "text-amber-200"}`}
+                  >
+                    ★
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                placeholder="Review title (optional)"
+                value={reviewForm.title}
+                onChange={(e) => setReviewForm((f) => ({ ...f, title: e.target.value }))}
+                className="w-full border border-sand bg-ivory rounded px-3 py-2 text-xs outline-none focus:border-brass"
+              />
+              <textarea
+                rows={3}
+                placeholder="Share your thoughts on craftsmanship, weight, and finish…"
+                value={reviewForm.body}
+                onChange={(e) => setReviewForm((f) => ({ ...f, body: e.target.value }))}
+                className="w-full border border-sand bg-ivory rounded px-3 py-2 text-xs outline-none focus:border-brass resize-none"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!selectedProduct || !reviewForm.body.trim()) {
+                    showToast("Please write a review comment")
+                    return
+                  }
+                  try {
+                    await reviewApi.create({ productId: selectedProduct.id, rating: reviewForm.rating, title: reviewForm.title, body: reviewForm.body })
+                    setReviewForm({ rating: 5, title: "", body: "" })
+                    const freshReviews = await reviewApi.list(selectedProduct.id)
+                    setProductReviews(Array.isArray(freshReviews) ? freshReviews : [])
+                    showToast("Review submitted!")
+                  } catch (e) {
+                    showToast(e instanceof Error ? e.message : "Could not submit review")
+                  }
+                }}
+                className="bg-brass text-cream px-5 py-2 text-xs font-semibold rounded btn-primary"
+              >
+                Submit Review
+              </button>
             </div>
-          ))}
+          )}
         </div>
       </section>
     </main>
@@ -1791,13 +1908,20 @@ export default function App() {
                     )}
                   </span>
                 </div>
+                {appliedCoupon && (
+                  <div className="flex justify-between text-green-700">
+                    <span>Discount ({appliedCoupon.code})</span>
+                    <span>−₹{appliedCoupon.discountAmount.toLocaleString()}</span>
+                  </div>
+                )}
                 <div className="h-px bg-sand my-2" />
                 <div className="flex justify-between font-semibold text-charcoal">
                   <span>Total</span>
                   <span className="font-display text-brass text-lg">
                     ₹
-                    {(
-                      cartTotal + (cartTotal >= 2000 ? 0 : 120)
+                    {Math.max(
+                      0,
+                      cartTotal + (cartTotal >= 2000 ? 0 : 120) - (appliedCoupon?.discountAmount || 0)
                     ).toLocaleString()}
                   </span>
                 </div>
@@ -1812,9 +1936,25 @@ export default function App() {
                 <input
                   type="text"
                   placeholder="Coupon code"
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value)}
                   className="flex-1 border border-sand bg-ivory rounded px-3 py-2 text-xs outline-none focus:border-brass"
                 />
-                <button className="text-xs bg-parchment border border-sand px-3 py-2 rounded hover:bg-brass hover:text-cream transition-colors">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!couponCode.trim()) return
+                    try {
+                      const res = await offerApi.validate(couponCode.trim(), cartTotal)
+                      setAppliedCoupon({ code: res.code, discountAmount: res.discountAmount, title: res.title })
+                      showToast(`Coupon ${res.code} applied (−₹${res.discountAmount})`)
+                    } catch (e) {
+                      setAppliedCoupon(null)
+                      showToast(e instanceof Error ? e.message : "Invalid coupon code")
+                    }
+                  }}
+                  className="text-xs bg-parchment border border-sand px-3 py-2 rounded hover:bg-brass hover:text-cream transition-colors"
+                >
                   Apply
                 </button>
               </div>
@@ -1823,12 +1963,28 @@ export default function App() {
                   if (!isLoggedIn) { setShowAuth(true); return }
                   try {
                     const shipping = cartTotal >= 2000 ? 0 : 120
-                    const created = await orderApi.create({ total: cartTotal + shipping, shippingAddress: account?.address || "", items: cart.map((item) => ({ productId: item.product.id, productName: item.product.name, quantity: item.qty, unitPrice: item.product.price })) })
-                    const payment = await paymentApi.create({ orderId: created?.id, amount: cartTotal + shipping }).catch(() => null)
+                    const discount = appliedCoupon?.discountAmount || 0
+                    const finalTotal = Math.max(0, cartTotal + shipping - discount)
+                    const defaultAddr = addresses.find((a) => a.is_default) || addresses[0]
+                    const shippingAddress = defaultAddr
+                      ? [defaultAddr.line1, defaultAddr.city, defaultAddr.state, defaultAddr.postal_code].filter(Boolean).join(", ")
+                      : (account?.address || "")
+                    const created = await orderApi.create({
+                      total: finalTotal,
+                      couponCode: appliedCoupon?.code || null,
+                      discount,
+                      shippingAddress,
+                      city: defaultAddr?.city || "",
+                      items: cart.map((item) => ({ productId: item.product.id, productName: item.product.name, quantity: item.qty, unitPrice: item.product.price })),
+                    })
+                    const payment = await paymentApi.create({ orderId: created?.id, amount: finalTotal }).catch(() => null)
                     if (payment) await paymentApi.verify({ orderId: created?.id, paymentId: payment.paymentId }).catch(() => null)
-                    setServerOrders((prev) => [created, ...prev])
+                    const refreshedOrders = await orderApi.list().catch(() => [created, ...serverOrders])
+                    setServerOrders(Array.isArray(refreshedOrders) ? refreshedOrders : [created, ...serverOrders])
                     await cartApi.clear().catch(() => {})
                     setCart([])
+                    setAppliedCoupon(null)
+                    setCouponCode("")
                     showToast("Order placed successfully")
                     navTo("orders")
                   } catch (e) { showToast(e instanceof Error ? e.message : "Could not place order") }
@@ -2093,24 +2249,279 @@ export default function App() {
           <h3 className="font-display text-charcoal">{account?.name || "My Account"}</h3>
           <p className="text-xs text-brown-light mt-1">{account?.email || "Sign in to view your account"}</p>
           <p className="text-xs text-brown-light">{account?.phone || "MRT Metal Mart customer"}</p>
-          <button
-            onClick={() => {
-              authApi.logout().catch(() => {})
-              setIsLoggedIn(false)
-              navTo("home")
-            }}
-            className="mt-4 text-xs text-red-700 hover:underline"
-          >
-            Sign Out
-          </button>
+          <div className="mt-4 flex flex-col gap-2">
+            <button
+              onClick={() => {
+                setProfileForm({ name: account?.name || "", phone: account?.phone || "" })
+                setProfilePanel(profilePanel === "edit" ? "menu" : "edit")
+              }}
+              className="text-xs text-brass font-medium hover:underline"
+            >
+              {profilePanel === "edit" ? "Back to Overview" : "Edit Profile"}
+            </button>
+            <button
+              onClick={() => {
+                authApi.logout().catch(() => {})
+                setIsLoggedIn(false)
+                setAccount(null)
+                setCart([])
+                setWishlist([])
+                setServerOrders([])
+                navTo("home")
+              }}
+              className="text-xs text-red-700 hover:underline"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
         <div className="md:col-span-2 space-y-4">
-          {[
+          {profilePanel === "edit" && (
+            <div className="bg-cream rounded border border-sand/60 p-5 space-y-3">
+              <h3 className="font-display text-base text-charcoal">Update Profile</h3>
+              <input
+                type="text"
+                placeholder="Full Name"
+                value={profileForm.name}
+                onChange={(e) => setProfileForm((f) => ({ ...f, name: e.target.value }))}
+                className="w-full border border-sand bg-ivory rounded px-3 py-2 text-sm outline-none focus:border-brass"
+              />
+              <input
+                type="tel"
+                placeholder="Phone Number"
+                value={profileForm.phone}
+                onChange={(e) => setProfileForm((f) => ({ ...f, phone: e.target.value }))}
+                className="w-full border border-sand bg-ivory rounded px-3 py-2 text-sm outline-none focus:border-brass"
+              />
+              <div className="flex gap-2">
+                <button
+                  onClick={async () => {
+                    try {
+                      const updated = await userApi.update(profileForm)
+                      setAccount(updated)
+                      setProfilePanel("menu")
+                      showToast("Profile updated")
+                    } catch (e) {
+                      showToast(e instanceof Error ? e.message : "Could not update profile")
+                    }
+                  }}
+                  className="bg-brass text-cream px-5 py-2 text-xs font-semibold rounded btn-primary"
+                >
+                  Save Profile
+                </button>
+                <button onClick={() => setProfilePanel("menu")} className="px-4 py-2 text-xs border border-sand rounded">Cancel</button>
+              </div>
+            </div>
+          )}
+          {profilePanel === "addresses" && (
+            <div className="bg-cream rounded border border-sand/60 p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base text-charcoal">Saved Addresses ({addresses.length})</h3>
+                <button onClick={() => setProfilePanel("menu")} className="text-xs text-brass hover:underline">← Back</button>
+              </div>
+              {addresses.map((addr: any) => (
+                <div key={addr.id} className="border border-sand/70 bg-ivory rounded p-3 flex items-start justify-between gap-3">
+                  <div className="text-xs text-charcoal space-y-0.5">
+                    <p className="font-semibold">{addr.label || "Address"} {addr.is_default ? <span className="text-[10px] text-brass">(Default)</span> : null}</p>
+                    <p>{addr.full_name} {addr.phone ? `· ${addr.phone}` : ""}</p>
+                    <p className="text-brown-mid">{[addr.line1, addr.city, addr.state, addr.postal_code].filter(Boolean).join(", ")}</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      try {
+                        const updated = await addressApi.remove(Number(addr.id))
+                        setAddresses(Array.isArray(updated) ? updated : addresses.filter((x) => x.id !== addr.id))
+                        showToast("Address removed")
+                      } catch (e) { showToast(e instanceof Error ? e.message : "Could not delete address") }
+                    }}
+                    className="text-xs text-red-700 hover:underline"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+              <div className="border-t border-sand/60 pt-3 grid sm:grid-cols-2 gap-2.5">
+                <input placeholder="Label (Home / Office)" value={addressForm.label} onChange={(e) => setAddressForm((f) => ({ ...f, label: e.target.value }))} className="border border-sand bg-ivory rounded px-3 py-2 text-xs" />
+                <input placeholder="Full Name" value={addressForm.fullName} onChange={(e) => setAddressForm((f) => ({ ...f, fullName: e.target.value }))} className="border border-sand bg-ivory rounded px-3 py-2 text-xs" />
+                <input placeholder="Phone" value={addressForm.phone} onChange={(e) => setAddressForm((f) => ({ ...f, phone: e.target.value }))} className="border border-sand bg-ivory rounded px-3 py-2 text-xs" />
+                <input placeholder="Address Line 1" value={addressForm.line1} onChange={(e) => setAddressForm((f) => ({ ...f, line1: e.target.value }))} className="border border-sand bg-ivory rounded px-3 py-2 text-xs" />
+                <input placeholder="City" value={addressForm.city} onChange={(e) => setAddressForm((f) => ({ ...f, city: e.target.value }))} className="border border-sand bg-ivory rounded px-3 py-2 text-xs" />
+                <input placeholder="State & PIN" value={addressForm.state} onChange={(e) => setAddressForm((f) => ({ ...f, state: e.target.value }))} className="border border-sand bg-ivory rounded px-3 py-2 text-xs" />
+              </div>
+              <button
+                onClick={async () => {
+                  if (!addressForm.line1.trim()) { showToast("Please enter an address"); return }
+                  try {
+                    const updated = await addressApi.create(addressForm)
+                    setAddresses(Array.isArray(updated) ? updated : [])
+                    setAddressForm({ label: "Home", fullName: "", phone: "", line1: "", city: "", state: "", postalCode: "", isDefault: true })
+                    showToast("Address saved")
+                  } catch (e) { showToast(e instanceof Error ? e.message : "Could not save address") }
+                }}
+                className="bg-brass text-cream px-5 py-2 text-xs font-semibold rounded btn-primary"
+              >
+                Add Address
+              </button>
+            </div>
+          )}
+          {profilePanel === "notifications" && (
+            <div className="bg-cream rounded border border-sand/60 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base text-charcoal">Notifications ({userNotifications.length})</h3>
+                <div className="flex gap-3">
+                  <button
+                    onClick={async () => {
+                      await notificationApi.markAllRead().catch(() => {})
+                      setUserNotifications((prev) => prev.map((n) => ({ ...n, read: true, read_flag: true })))
+                      showToast("All notifications marked read")
+                    }}
+                    className="text-xs text-brass hover:underline"
+                  >
+                    Mark all read
+                  </button>
+                  <button onClick={() => setProfilePanel("menu")} className="text-xs text-brown-mid hover:underline">← Back</button>
+                </div>
+              </div>
+              {userNotifications.length === 0 ? (
+                <p className="text-xs text-brown-light py-4">No notifications yet.</p>
+              ) : (
+                userNotifications.map((n: any) => {
+                  const linkedQuote = n.quotation || (n.quotation_id ? userQuotations.find((q: any) => Number(q.id) === Number(n.quotation_id)) : null)
+                  const isQuoteReview = n.action_type === "QUOTATION_REVIEW" || Boolean(linkedQuote)
+                  const qStatus = linkedQuote?.status || n.details?.status || "Sent"
+                  return (
+                    <div key={n.id} className={`p-4 rounded-lg border text-xs space-y-2.5 ${n.read ? "bg-ivory border-sand/60 text-brown-mid" : "bg-amber-50/90 border-amber-300 text-charcoal"}`}>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5">
+                          <span className="text-base">{n.type || "🔔"}</span>
+                          <div>
+                            {n.title && <p className="font-semibold text-charcoal text-xs">{n.title}</p>}
+                            <p className="leading-relaxed mt-0.5">{n.msg || n.message}</p>
+                            <p className="text-[10px] text-brown-light mt-1">
+                              {n.created_at ? new Date(n.created_at).toLocaleString("en-IN") : ""}
+                            </p>
+                          </div>
+                        </div>
+                        {!n.read && (
+                          <button
+                            onClick={async () => {
+                              await notificationApi.markRead(Number(n.id)).catch(() => {})
+                              setUserNotifications((prev) => prev.map((x) => x.id === n.id ? { ...x, read: true } : x))
+                            }}
+                            className="text-[11px] text-brass hover:underline shrink-0"
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </div>
+                      {isQuoteReview && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-sand/60">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span className={`px-2 py-0.5 rounded font-semibold uppercase text-[10px] ${
+                              qStatus === "Accepted" ? "bg-green-100 text-green-800" :
+                              qStatus === "Rejected" ? "bg-red-100 text-red-700" :
+                              qStatus === "Renegotiation Requested" ? "bg-purple-100 text-purple-800" :
+                              "bg-amber-100 text-amber-800"
+                            }`}>
+                              {qStatus}
+                            </span>
+                            {(linkedQuote?.amount ?? n.details?.amount) != null && (
+                              <span className="font-semibold text-charcoal">
+                                ₹{Number(linkedQuote?.amount ?? n.details?.amount).toLocaleString("en-IN")}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const quoteObj = linkedQuote || {
+                                id: n.quotation_id ?? n.details?.quotationId,
+                                custom_order_id: n.custom_order_id ?? n.details?.customOrderId,
+                                product: n.details?.product,
+                                quantity: n.details?.quantity,
+                                amount: n.details?.amount,
+                                validity: n.details?.validity,
+                                delivery_days: n.details?.deliveryDays,
+                                notes: n.details?.notes,
+                                status: qStatus,
+                              }
+                              setReviewQuotation(quoteObj)
+                              setQuoteActionMode("none")
+                              setRenegotiateForm({ proposedAmount: "", message: "" })
+                              setRejectReason("")
+                            }}
+                            className="px-3.5 py-1.5 rounded bg-brass text-cream text-[11px] font-semibold hover:opacity-90"
+                          >
+                            {qStatus === "Sent" ? "Review Quotation →" : "View Details"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          )}
+          {profilePanel === "quotations" && (
+            <div className="bg-cream rounded border border-sand/60 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base text-charcoal">My Custom Quotations ({userQuotations.length})</h3>
+                <button onClick={() => setProfilePanel("menu")} className="text-xs text-brass hover:underline">← Back</button>
+              </div>
+              {userQuotations.length === 0 ? (
+                <p className="text-xs text-brown-light py-4">No quotations received yet. Submit a custom bulk order request to receive a tailored quotation.</p>
+              ) : (
+                userQuotations.map((q: any) => (
+                  <div key={q.id} className="p-4 rounded-lg border border-sand/70 bg-ivory text-xs space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-charcoal text-sm">{q.product || `Custom Order #${q.custom_order_id}`}</p>
+                        <p className="text-[11px] text-brown-light">
+                          Quotation #{q.id} · Qty: {q.quantity || "—"} · Delivery: {q.delivery_days || "—"} days · Valid: {q.validity || "—"} days
+                        </p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded font-semibold uppercase text-[10px] ${
+                        q.status === "Accepted" ? "bg-green-100 text-green-800" :
+                        q.status === "Rejected" ? "bg-red-100 text-red-700" :
+                        q.status === "Renegotiation Requested" ? "bg-purple-100 text-purple-800" :
+                        "bg-amber-100 text-amber-800"
+                      }`}>
+                        {q.status || "Sent"}
+                      </span>
+                    </div>
+                    {q.notes && <p className="text-brown-mid italic">"{q.notes}"</p>}
+                    <div className="flex items-center justify-between pt-2 border-t border-sand/60">
+                      <span className="font-display text-brass text-base font-semibold">₹{Number(q.amount || 0).toLocaleString("en-IN")}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewQuotation(q)
+                          setQuoteActionMode("none")
+                          setRenegotiateForm({ proposedAmount: "", message: "" })
+                          setRejectReason("")
+                        }}
+                        className="px-3.5 py-1.5 rounded bg-brass text-cream text-[11px] font-semibold hover:opacity-90"
+                      >
+                        {q.status === "Sent" ? "Review & Respond →" : "View Details"}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+          {profilePanel === "menu" && [
             {
               icon: "📦",
               label: "My Orders",
               desc: `${serverOrders.length} orders · ${serverOrders.filter((o: any) => !["Delivered", "Cancelled", "Returned"].includes(String(o.status))).length} pending delivery`,
               action: () => navTo("orders"),
+            },
+            {
+              icon: "🧾",
+              label: "Custom Order Quotations",
+              desc: `${userQuotations.length} quotation${userQuotations.length === 1 ? "" : "s"} · ${userQuotations.filter((q: any) => q.status === "Sent").length} awaiting your review`,
+              action: () => { void refreshCustomerInbox(); setProfilePanel("quotations") },
             },
             {
               icon: "♡",
@@ -2121,14 +2532,14 @@ export default function App() {
             {
               icon: "📍",
               label: "Saved Addresses",
-              desc: "Manage your saved addresses",
-              action: () => {},
+              desc: `${addresses.length} saved address${addresses.length === 1 ? "" : "es"}`,
+              action: () => setProfilePanel("addresses"),
             },
             {
               icon: "🔔",
               label: "Notifications",
-              desc: "Manage email & SMS preferences",
-              action: () => {},
+              desc: `${userNotifications.filter((n: any) => !n.read).length} unread notifications`,
+              action: () => { void refreshCustomerInbox(); setProfilePanel("notifications") },
             },
           ].map(({ icon, label, desc, action }) => (
             <button
@@ -2182,8 +2593,41 @@ export default function App() {
             ))}
             <div className="flex items-center justify-between mt-3 pt-3 border-t border-sand/50">
               <span className="font-display text-brass font-semibold">₹{Number(order.total || 0).toLocaleString()}</span>
-              <button onClick={async () => { const tracking = await orderApi.tracking(Number(order.id)).catch(() => null); if (tracking) showToast("Tracking information loaded") }} className="text-xs text-brass hover:underline">View Details</button>
+              <div className="flex items-center gap-3">
+                {String(order.status || "Processing") === "Processing" && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        const updated = await orderApi.cancel(Number(order.id))
+                        setServerOrders((prev) => prev.map((o) => Number(o.id) === Number(order.id) ? { ...o, ...(updated || {}), status: "Cancelled" } : o))
+                        showToast("Order cancelled")
+                      } catch (e) { showToast(e instanceof Error ? e.message : "Could not cancel order") }
+                    }}
+                    className="text-xs text-red-700 hover:underline"
+                  >
+                    Cancel Order
+                  </button>
+                )}
+                <button
+                  onClick={async () => {
+                    const tracking = await orderApi.tracking(Number(order.id)).catch(() => null)
+                    if (tracking) {
+                      setTrackingDetail(tracking)
+                      showToast(`Order ${tracking.order_number || order.id}: ${tracking.status} · Payment: ${tracking.payment_status}`)
+                    }
+                  }}
+                  className="text-xs text-brass hover:underline"
+                >
+                  Track Order
+                </button>
+              </div>
             </div>
+            {trackingDetail && Number(trackingDetail.id) === Number(order.id) && (
+              <div className="mt-3 p-3 rounded bg-ivory border border-sand/70 text-xs text-brown-mid flex items-center justify-between">
+                <span>Status: <strong className="text-charcoal">{trackingDetail.status}</strong> · Payment: <strong className="text-charcoal">{trackingDetail.payment_status}</strong></span>
+                <button onClick={() => setTrackingDetail(null)} className="text-brown-light hover:text-charcoal">✕</button>
+              </div>
+            )}
           </div>
         ))}
         {!serverOrders.length && <div className="text-center py-20 text-sm text-brown-light">No orders yet. Your completed orders will appear here.</div>}
@@ -2408,6 +2852,220 @@ export default function App() {
       {Footer}
       {CartDrawer}
       {AuthModal}
+
+      {/* Customer Quotation Review Modal (Accept / Renegotiate / Reject) */}
+      {reviewQuotation && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-charcoal/60 backdrop-blur-xs" onClick={() => setReviewQuotation(null)}>
+          <div className="bg-cream text-charcoal border border-sand rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="px-6 py-4 bg-charcoal text-cream flex items-center justify-between border-b border-brass-light/30">
+              <div>
+                <p className="text-[10px] uppercase tracking-[0.25em] text-brass-light font-semibold">
+                  Custom Bulk Order Quotation #{reviewQuotation.id}
+                </p>
+                <h3 className="font-display text-lg font-semibold">
+                  {reviewQuotation.product || `Custom Request #${reviewQuotation.custom_order_id}`}
+                </h3>
+              </div>
+              <button type="button" onClick={() => setReviewQuotation(null)} className="text-sand hover:text-cream text-lg">✕</button>
+            </div>
+
+            <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="bg-ivory border border-sand/70 rounded-lg p-3">
+                  <p className="text-[10px] uppercase tracking-wider text-brown-light">Quoted Price</p>
+                  <p className="font-display text-xl font-bold text-brass mt-0.5">
+                    ₹{Number(reviewQuotation.amount || 0).toLocaleString("en-IN")}
+                  </p>
+                </div>
+                <div className="bg-ivory border border-sand/70 rounded-lg p-3">
+                  <p className="text-[10px] uppercase tracking-wider text-brown-light">Status</p>
+                  <p className="font-semibold text-charcoal mt-1">{reviewQuotation.status || "Sent"}</p>
+                </div>
+                <div className="bg-ivory border border-sand/70 rounded-lg p-3">
+                  <p className="text-[10px] uppercase tracking-wider text-brown-light">Quantity</p>
+                  <p className="font-semibold text-charcoal mt-0.5">{reviewQuotation.quantity || "—"} units</p>
+                </div>
+                <div className="bg-ivory border border-sand/70 rounded-lg p-3">
+                  <p className="text-[10px] uppercase tracking-wider text-brown-light">Delivery & Validity</p>
+                  <p className="font-semibold text-charcoal mt-0.5">
+                    {reviewQuotation.delivery_days || "—"} days · Valid {reviewQuotation.validity || "—"} days
+                  </p>
+                </div>
+              </div>
+
+              {reviewQuotation.notes && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3.5 text-xs">
+                  <p className="text-[10px] uppercase tracking-wider text-brass font-semibold mb-1">Admin Notes & Terms</p>
+                  <p className="text-charcoal leading-relaxed">{reviewQuotation.notes}</p>
+                </div>
+              )}
+
+              {reviewQuotation.customer_feedback && (
+                <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 text-xs">
+                  <p className="text-[10px] uppercase tracking-wider text-purple-800 font-semibold mb-1">Your Renegotiation Request</p>
+                  {reviewQuotation.customer_counter_amount != null && (
+                    <p className="font-semibold text-purple-900">Proposed Budget: ₹{Number(reviewQuotation.customer_counter_amount).toLocaleString("en-IN")}</p>
+                  )}
+                  <p className="text-purple-900/90 mt-0.5">{reviewQuotation.customer_feedback}</p>
+                </div>
+              )}
+
+              {reviewQuotation.rejection_reason && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
+                  <p className="text-[10px] uppercase tracking-wider font-semibold mb-0.5">Rejection Reason</p>
+                  <p>{reviewQuotation.rejection_reason}</p>
+                </div>
+              )}
+
+              {/* Customer Decision Controls when awaiting response */}
+              {reviewQuotation.status === "Sent" && (
+                <div className="space-y-3 pt-2 border-t border-sand/70">
+                  {quoteActionMode === "none" && (
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={quoteSubmitting}
+                        onClick={async () => {
+                          setQuoteSubmitting(true)
+                          try {
+                            const updated = await quotationApi.accept(Number(reviewQuotation.id))
+                            setReviewQuotation(updated)
+                            await refreshCustomerInbox()
+                            showToast("Quotation accepted! Our team has been notified.")
+                          } catch (e) {
+                            showToast(e instanceof Error ? e.message : "Could not accept quotation")
+                          } finally {
+                            setQuoteSubmitting(false)
+                          }
+                        }}
+                        className="py-2.5 px-3 rounded-lg bg-green-700 text-white text-xs font-semibold hover:bg-green-800 disabled:opacity-50"
+                      >
+                        ✓ Accept
+                      </button>
+                      <button
+                        type="button"
+                        disabled={quoteSubmitting}
+                        onClick={() => setQuoteActionMode("renegotiate")}
+                        className="py-2.5 px-3 rounded-lg bg-brass text-cream text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                      >
+                        💬 Renegotiate
+                      </button>
+                      <button
+                        type="button"
+                        disabled={quoteSubmitting}
+                        onClick={() => setQuoteActionMode("reject")}
+                        className="py-2.5 px-3 rounded-lg border border-red-300 text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50"
+                      >
+                        ✕ Reject
+                      </button>
+                    </div>
+                  )}
+
+                  {quoteActionMode === "renegotiate" && (
+                    <div className="bg-ivory border border-sand rounded-lg p-4 space-y-3">
+                      <p className="text-xs font-semibold text-charcoal">Propose Changes / Counter-Offer</p>
+                      <input
+                        type="number"
+                        placeholder="Proposed Budget (₹) — optional"
+                        value={renegotiateForm.proposedAmount}
+                        onChange={(e) => setRenegotiateForm((f) => ({ ...f, proposedAmount: e.target.value }))}
+                        className="w-full border border-sand bg-white rounded px-3 py-2 text-xs outline-none focus:border-brass"
+                      />
+                      <textarea
+                        rows={3}
+                        placeholder="Explain your requested price, quantity, delivery date, or customization changes…"
+                        value={renegotiateForm.message}
+                        onChange={(e) => setRenegotiateForm((f) => ({ ...f, message: e.target.value }))}
+                        className="w-full border border-sand bg-white rounded px-3 py-2 text-xs outline-none focus:border-brass resize-none"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setQuoteActionMode("none")}
+                          className="px-4 py-2 text-xs border border-sand rounded-lg text-charcoal"
+                        >
+                          Back
+                        </button>
+                        <button
+                          type="button"
+                          disabled={quoteSubmitting}
+                          onClick={async () => {
+                            if (!renegotiateForm.message.trim() && !renegotiateForm.proposedAmount.trim()) {
+                              showToast("Please enter a counter-offer or message")
+                              return
+                            }
+                            setQuoteSubmitting(true)
+                            try {
+                              const updated = await quotationApi.renegotiate(Number(reviewQuotation.id), {
+                                proposedAmount: renegotiateForm.proposedAmount.trim() ? Number(renegotiateForm.proposedAmount) : undefined,
+                                message: renegotiateForm.message.trim(),
+                              })
+                              setReviewQuotation(updated)
+                              setQuoteActionMode("none")
+                              await refreshCustomerInbox()
+                              showToast("Renegotiation request sent to admin!")
+                            } catch (e) {
+                              showToast(e instanceof Error ? e.message : "Could not send renegotiation")
+                            } finally {
+                              setQuoteSubmitting(false)
+                            }
+                          }}
+                          className="flex-1 py-2 text-xs font-semibold rounded-lg bg-brass text-cream disabled:opacity-50"
+                        >
+                          {quoteSubmitting ? "Sending…" : "Send Renegotiation Request"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {quoteActionMode === "reject" && (
+                    <div className="bg-red-50/70 border border-red-200 rounded-lg p-4 space-y-3">
+                      <p className="text-xs font-semibold text-red-800">Reject Quotation</p>
+                      <textarea
+                        rows={2}
+                        placeholder="Optional reason for rejecting this quotation…"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        className="w-full border border-red-200 bg-white rounded px-3 py-2 text-xs outline-none focus:border-red-400 resize-none"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setQuoteActionMode("none")}
+                          className="px-4 py-2 text-xs border border-sand bg-white rounded-lg text-charcoal"
+                        >
+                          Back
+                        </button>
+                        <button
+                          type="button"
+                          disabled={quoteSubmitting}
+                          onClick={async () => {
+                            setQuoteSubmitting(true)
+                            try {
+                              const updated = await quotationApi.reject(Number(reviewQuotation.id), rejectReason.trim())
+                              setReviewQuotation(updated)
+                              setQuoteActionMode("none")
+                              await refreshCustomerInbox()
+                              showToast("Quotation rejected. Admin has been notified.")
+                            } catch (e) {
+                              showToast(e instanceof Error ? e.message : "Could not reject quotation")
+                            } finally {
+                              setQuoteSubmitting(false)
+                            }
+                          }}
+                          className="flex-1 py-2 text-xs font-semibold rounded-lg bg-red-700 text-white hover:bg-red-800 disabled:opacity-50"
+                        >
+                          {quoteSubmitting ? "Submitting…" : "Confirm Reject"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* On-Screen Product Edit / Create Modal */}
       {(editingProduct || creatingProduct) && isAdminUser && (

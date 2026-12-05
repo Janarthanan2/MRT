@@ -19,7 +19,7 @@ import static org.hamcrest.Matchers.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(classes = MrtBackendApplication.class)
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
         "spring.data.mongodb.database=mrt_test",
@@ -50,6 +50,11 @@ class MrtControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.paymentMethods", hasSize(greaterThanOrEqualTo(3))));
+
+        mockMvc.perform(get("/api/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.mongodb").value("CONNECTED"));
     }
 
     @Test
@@ -204,5 +209,75 @@ class MrtControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.imported").value(1));
+
+        // Custom Bulk Order -> Admin Quote -> Customer Reviewable Notification -> Renegotiate -> Re-Quote -> Accept
+        MvcResult customOrderRes = mockMvc.perform(post("/api/custom-orders")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Asha Nair\",\"email\":\"asha.nair@example.com\",\"phone\":\"9876543210\",\"product\":\"100 Temple Brass Lamps\",\"qty\":100,\"details\":\"Custom engraved base\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andReturn();
+        long customOrderId = objectMapper.readTree(customOrderRes.getResponse().getContentAsString())
+                .path("data").path("id").asLong();
+
+        MvcResult quoteRes = mockMvc.perform(post("/api/admin/custom-orders/" + customOrderId + "/quote")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":180000,\"validity\":\"30\",\"deliveryDays\":\"45\",\"notes\":\"Includes velvet gift boxes\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("Sent"))
+                .andReturn();
+        long quoteId = objectMapper.readTree(quoteRes.getResponse().getContentAsString())
+                .path("data").path("id").asLong();
+
+        // Customer receives reviewable notification with full quotation details
+        mockMvc.perform(get("/api/notifications")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].action_type").value("QUOTATION_REVIEW"))
+                .andExpect(jsonPath("$.data[0].quotation.amount").value(180000.0))
+                .andExpect(jsonPath("$.data[0].quotation.status").value("Sent"));
+
+        // Customer renegotiates
+        mockMvc.perform(post("/api/quotations/" + quoteId + "/renegotiate")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"proposedAmount\":165000,\"message\":\"Can we do 1.65L for 100 units?\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("Renegotiation Requested"))
+                .andExpect(jsonPath("$.data.customer_counter_amount").value(165000.0));
+
+        // Customer can also accept a revised quotation
+        MvcResult revisedRes = mockMvc.perform(post("/api/admin/custom-orders/" + customOrderId + "/quote")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":170000,\"validity\":\"15\",\"deliveryDays\":\"40\",\"notes\":\"Revised festival bulk rate\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        long revisedId = objectMapper.readTree(revisedRes.getResponse().getContentAsString())
+                .path("data").path("id").asLong();
+
+        mockMvc.perform(post("/api/quotations/" + revisedId + "/accept")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("Accepted"));
+
+        // Customer can reject a quotation
+        MvcResult rejectQuoteRes = mockMvc.perform(post("/api/admin/custom-orders/" + customOrderId + "/quote")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":220000,\"validity\":\"10\",\"deliveryDays\":\"60\",\"notes\":\"Alternate tier\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        long rejectQuoteId = objectMapper.readTree(rejectQuoteRes.getResponse().getContentAsString())
+                .path("data").path("id").asLong();
+
+        mockMvc.perform(post("/api/quotations/" + rejectQuoteId + "/reject")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Exceeds budget\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("Rejected"));
     }
 }
